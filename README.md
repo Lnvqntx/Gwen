@@ -143,3 +143,27 @@ Try “Remind me in 20 minutes to check the laundry” or “Remind me tomorrow 
 Discord mode checks about every 30 seconds and delivers due reminders as owner DMs. Reminders that came due while Gwen was offline are sent after it returns with a lateness note. Run either the LaunchAgent or a foreground Discord session. A crash after Discord accepts a DM and before SQLite records it may cause a repeat. Battery alert cooldown survives restarts.
 
 Set `HOME_CITY` to your city and `MORNING_BRIEF_TIME` to a local 24-hour time such as `08:00` to receive a daily brief with the date, Open-Meteo weather, today's reminders, and battery. Leave the time blank to disable it. Reminders, battery alerts, and briefs make no scheduled LLM requests.
+
+## Android control with ADB
+
+Download Google's Mac SDK Platform-Tools ZIP and unzip it into your home folder so that `~/platform-tools/adb` exists. This uses Google's standalone binary and needs no Xcode or Command Line Tools. Set `ADB_PATH` in `.env` if it is elsewhere. [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools)
+
+- **USB:** Enable Developer options on your phone by tapping **Build number** seven times. Turn on **USB debugging**, connect using a data cable, unlock the phone, and approve the computer's debugging prompt. Run `~/platform-tools/adb devices` in Terminal. If several devices are shown, put your phone's serial in `PHONE_SERIAL`.
+- **Wireless (Android 11+):** Put the Mac and phone on the same trusted Wi-Fi network. Enable **Developer options → Wireless debugging**. Choose **Pair device with pairing code** and run `~/platform-tools/adb pair 192.168.1.20:37123` using the pairing address and port shown on your phone. Enter the phone's displayed code. Back on the main Wireless debugging screen, use the connection address and port (which can differ) with Gwen's `phone_connect` tool. Set `PHONE_SERIAL` to that endpoint if you need to select it explicitly and update it if the port changes. [Android wireless debugging](https://developer.android.com/tools/adb#wireless)
+
+| Android tool | Tier | What it does |
+| --- | --- | --- |
+| `phone_status`, `list_phone_apps` | 1 | Connection, model, Android version, battery, or third-party package names. The owner DM's `/status` also shows connection and battery. |
+| `phone_connect` | 2 | Connects to an already paired private IPv4 endpoint. |
+| `phone_open_app`, `phone_open_url`, `phone_media` | 2 | Opens an allowlisted app or HTTP(S) URL, or sends a fixed media or volume key. |
+| `phone_screenshot` | 2 | Captures the current phone screen and saves a timestamped PNG under `~/GwenWorkspace/phone/`. |
+| `phone_push_file`, `phone_pull_file` | 2 | Copies up to 10 MiB between `~/GwenWorkspace` and `/sdcard/Download/Gwen/`. Pulled files land in the workspace's `phone/` folder. Existing files are preserved. |
+| Arbitrary ADB shell, app install/removal, tap/swipe/text input, unlock, SMS/calls, ADB TCP/IP mode, factory reset | 3 | Blocked. |
+
+Edit `gwen/phone_apps.json` to change which apps Gwen may open. ADB debugging grants broad access to your Mac outside Gwen. Pair only a computer you trust, leave wireless debugging off when you do not need it, and review the exact tool arguments before approving. Gwen's screenshot tool sends only the saved path to the model.
+
+## Discord file transfer
+
+Send attachments in the owner DM to save them under `~/GwenWorkspace/inbox/`. Gwen sanitizes names, preserves existing files, and replies with the saved name and byte count. Files up to 10 MiB are accepted. Gwen does not open them, pass their contents to the model, or process a message caption in the same turn.
+
+To send a workspace file back, ask in the owner DM, for example “Send `phone/screen-…png` with `send_file_to_phone_chat`.” This tier-2 action shows the exact relative filename and requires approval before uploading. The upload limit is 8 MiB, and symlinks, hard links, hidden files, and paths outside the workspace are rejected. Only attach or upload files you want stored by Discord.
