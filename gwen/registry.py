@@ -44,6 +44,7 @@ class ToolRegistry:
         return [
             ToolSchema(tool.name, tool.description, tool.input_schema)
             for tool in self._tools.values()
+            if tool.tier != Tier.BLOCKED
         ]
 
     def execute(self, call: ToolCall, logger: logging.Logger, confirm=input):

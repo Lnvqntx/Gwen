@@ -33,9 +33,12 @@ def sse_events(
     payload: dict,
     provider: str,
     notice: Callable[[str], None],
+    before_request: Callable[[], None] | None = None,
 ) -> Iterator[dict]:
     try:
         for attempt in range(len(BACKOFF_SECONDS) + 1):
+            if before_request is not None:
+                before_request()
             with client.stream("POST", url, headers=headers, json=payload) as response:
                 if response.status_code != 429:
                     if not response.is_success:

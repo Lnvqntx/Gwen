@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from dotenv import dotenv_values
 
+from .screen_privacy import check_android
 from .tool_data import untrusted_data, web_url
 from .workspace import MAX_TRANSFER_BYTES, read_workspace, save_workspace, workspace_parts
 
@@ -85,6 +86,38 @@ class Phone:
         if state != "device":
             raise AdbError("No authorized Android phone is connected.")
         return serial
+
+
+    def foreground(self, serial):
+        output = self.run(["shell", "dumpsys", "window"], serial=serial).decode(errors="replace")
+        focus_lines = [line for line in output.splitlines() if "mCurrentFocus=" in line]
+        packages = set()
+        for line in focus_lines:
+            match = re.fullmatch(
+                r"\s*mCurrentFocus=Window\{[^{}]*?\s+u\d+\s+([^/\s{}]+)/[^{}]+\}\s*",
+                line,
+            )
+            if not match or not PACKAGE.fullmatch(match[1]):
+                raise AdbError("Could not verify the foreground Android app.")
+            packages.add(match[1])
+        if len(packages) != 1:
+            raise AdbError("Could not verify a single foreground Android app.")
+        return packages.pop()
+
+
+def screen_source():
+    phone = Phone()
+    serial = phone.device()
+    package = phone.foreground(serial)
+    check_android(package)
+
+    def guard():
+        current = phone.foreground(serial)
+        check_android(current)
+        if current != package:
+            raise AdbError("The Android foreground app changed. Request a new capture.")
+
+    return phone, serial, guard
 
 
 def battery_label(output):
@@ -203,8 +236,9 @@ def phone_media(action):
 
 
 def phone_screenshot():
-    phone = Phone()
-    data = phone.run(["exec-out", "screencap", "-p"], serial=phone.device())
+    phone, serial, guard = screen_source()
+    data = phone.run(["exec-out", "screencap", "-p"], serial=serial)
+    guard()
     if not data.startswith(PNG):
         raise AdbError("The phone did not return a PNG screenshot.")
     name = f"screen-{datetime.now():%Y%m%d-%H%M%S}-{uuid4().hex[:8]}.png"

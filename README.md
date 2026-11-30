@@ -167,3 +167,18 @@ Edit `gwen/phone_apps.json` to change which apps Gwen may open. ADB debugging gr
 Send attachments in the owner DM to save them under `~/GwenWorkspace/inbox/`. Gwen sanitizes names, preserves existing files, and replies with the saved name and byte count. Files up to 10 MiB are accepted. Gwen does not open them, pass their contents to the model, or process a message caption in the same turn.
 
 To send a workspace file back, ask in the owner DM, for example “Send `phone/screen-…png` with `send_file_to_phone_chat`.” This tier-2 action shows the exact relative filename and requires approval before uploading. The upload limit is 8 MiB, and symlinks, hard links, hidden files, and paths outside the workspace are rejected. Only attach or upload files you want stored by Discord.
+
+## Eyes on the Mac
+
+`mac_frontmost_app` (tier 1) reads the foreground app name. `mac_describe_screen` (tier 2) captures the main display, uses built-in `sips` to cap the longest edge at 1,024 pixels, and sends the resized PNG to Google's Gemini API only after the privacy confirmation. Set `GEMINI_API_KEY` and optionally change the default `GEMINI_VISION_MODEL=gemini-3.5-flash-lite`. [Gemini image inputs](https://ai.google.dev/gemini-api/docs/generate-content/image-understanding) · [Flash-Lite model](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite)
+
+On Monterey, use **System Preferences → Security & Privacy → Privacy → Screen Recording** if your launch context needs permission. Use the owner DM with the target app in front; Terminal and iTerm are blocked by default. Edit `gwen/sensitive_apps.json` to adjust the blocklist. A foreground-app check cannot hide sensitive material visible in other windows on the same display. Close or hide private material before approving. Temporary images are removed on completion or error. An explicit request to keep an image saves the resized copy in `~/GwenWorkspace/screens/`. Screen content is treated as untrusted data and omitted from tool logs.
+
+## Eyes on Android
+
+- `phone_foreground_app` (tier 1) reports the focused Android package.
+- `phone_describe_screen` (tier 2) captures the screen with ADB. It uses the Mac's built-in `sips` to resize it, then uses the same Gemini image consent and cleanup as the Mac tool.
+- `phone_read_ui` (tier 2) reads a bounded Android UI Automator dump. It returns up to 40 visible nodes with text, accessibility descriptions, resource IDs, clickable flags, and bounds. It omits password nodes and their descendants and drops text or descriptions containing sequences of four or more digits, including separated digits. The text may still be private and reaches the active brain as untrusted data. This tool sends no image.
+- The Android blocklist applies to the existing screenshot tool as well. Capture and UI reading fail closed if the foreground app cannot be verified. Edit the package names and keywords in `gwen/sensitive_apps.json` for your phone.
+
+For a smoke test, open a non-sensitive app and request its foreground name, then decline a screen description prompt. Repeat and approve only if the screen contains material you want to share with Google. On Android, try reading the UI of the same app without sending an image. These tools read the screen without interacting with its controls.
