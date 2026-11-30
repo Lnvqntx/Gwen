@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from enum import IntEnum
 from typing import Any
 
+from .brain.base import ToolCall, ToolResult, ToolSchema
+
 
 class Tier(IntEnum):
     AUTO = 1
@@ -38,15 +40,12 @@ class ToolRegistry:
 
     def definitions(self):
         return [
-            {
-                "name": tool.name,
-                "description": tool.description,
-                "input_schema": tool.input_schema,
-            }
+            ToolSchema(tool.name, tool.description, tool.input_schema)
             for tool in self._tools.values()
         ]
 
-    def execute(self, call_id, name, arguments, logger: logging.Logger, confirm=input):
+    def execute(self, call: ToolCall, logger: logging.Logger, confirm=input):
+        call_id, name, arguments = call.id, call.name, call.arguments
         tool = self._tools.get(name)
         outcome = "interrupted"
         logger.info("requested id=%r tool=%r tier=%s", call_id, name, tool.tier if tool else "-")
@@ -68,12 +67,7 @@ class ToolRegistry:
         finally:
             logger.info("finished id=%r tool=%r outcome=%s", call_id, name, outcome)
 
-        return {
-            "type": "tool_result",
-            "tool_use_id": call_id,
-            "content": content,
-            "is_error": outcome != "ok",
-        }
+        return ToolResult(call, content, is_error=outcome != "ok")
 
     @staticmethod
     def _approved(name, arguments, confirm):

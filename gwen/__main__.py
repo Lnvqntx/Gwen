@@ -2,8 +2,12 @@ import logging
 import sys
 from logging.handlers import RotatingFileHandler
 
-from anthropic import Anthropic, APIError
+import httpx
 
+from .brain.anthropic import AnthropicBrain
+from .brain.base import Brain, BrainError, Message, Text, ToolCall
+from .brain.gemini import GeminiBrain
+from .brain.ollama import OllamaBrain
 from .config import Config
 from .tools import registry
 
@@ -26,53 +30,55 @@ def tool_logger():
     return logger
 
 
-def run_turn(client, model, history, logger):
+def run_turn(brain: Brain, history: list[Message], logger):
     for round_number in range(MAX_TOOL_ROUNDS + 1):
-        definitions = registry.definitions() if round_number < MAX_TOOL_ROUNDS else []
-        options = {"tools": definitions} if definitions else {}
-        with client.messages.stream(
-            model=model,
-            system=SYSTEM_PROMPT,
-            messages=history,
-            max_tokens=2048,
-            **options,
-        ) as stream:
-            started_text = False
-            try:
-                for text in stream.text_stream:
-                    if not started_text:
-                        print("Gwen: ", end="", flush=True)
-                        started_text = True
-                    print(text, end="", flush=True)
-                message = stream.get_final_message()
-            finally:
-                if started_text:
-                    print()
+        tools = registry.definitions() if round_number < MAX_TOOL_ROUNDS else []
+        started_text = False
 
-        history.append({"role": "assistant", "content": message.content})
-        calls = [block for block in message.content if block.type == "tool_use"]
+        def print_text(text):
+            nonlocal started_text
+            if not started_text:
+                print("Gwen: ", end="", flush=True)
+                started_text = True
+            print(text, end="", flush=True)
+
+        try:
+            message = brain.generate(history, tools, SYSTEM_PROMPT, print_text)
+        finally:
+            if started_text:
+                print()
+
+        calls = [part for part in message.parts if isinstance(part, ToolCall)]
+        if calls and not tools:
+            raise BrainError("The tool limit for this reply was reached. Try a shorter request.")
+        history.append(message)
         if not calls:
             return
 
-        results = [
-            registry.execute(call.id, call.name, call.input, logger)
-            for call in calls
-        ]
-        history.append({"role": "user", "content": results})
+        results = tuple(registry.execute(call, logger) for call in calls)
+        history.append(Message("user", results))
+
+
+def show_notice(message):
+    print(f"Gwen: {message}", file=sys.stderr)
+
+
+def create_brain(config, client) -> Brain:
+    if config.provider == "ollama":
+        return OllamaBrain(client)
+    if config.provider == "anthropic":
+        return AnthropicBrain(client, config.api_key, config.model, show_notice)
+    return GeminiBrain(client, config.api_key, config.model, show_notice)
 
 
 def main():
     try:
         config = Config.load()
         logger = tool_logger()
-    except (ValueError, OSError) as exc:
-        print(f"Gwen: {exc}", file=sys.stderr)
-        return 1
-
-    history = []
-    print("Gwen is ready. Use /exit or Ctrl-D to quit.")
-    try:
-        with Anthropic(api_key=config.api_key) as client:
+        with httpx.Client(timeout=60, trust_env=config.provider != "ollama") as client:
+            brain = create_brain(config, client)
+            history = []
+            print("Gwen is ready. Use /exit or Ctrl-D to quit.")
             while True:
                 text = input("You: ").strip()
                 if text == "/exit":
@@ -80,14 +86,16 @@ def main():
                 if not text:
                     continue
 
-                turn_history = [*history, {"role": "user", "content": text}]
+                turn_history = [*history, Message("user", (Text(text),))]
                 try:
-                    run_turn(client, config.model, turn_history, logger)
-                except APIError as exc:
-                    print(f"Gwen API error ({type(exc).__name__}).", file=sys.stderr)
+                    run_turn(brain, turn_history, logger)
+                except BrainError as exc:
+                    show_notice(str(exc))
                 else:
-                    # Commit the full turn only after the API completes the exchange.
                     history = turn_history
+    except (ValueError, OSError) as exc:
+        show_notice(str(exc))
+        return 1
     except (EOFError, KeyboardInterrupt):
         print()
     return 0
