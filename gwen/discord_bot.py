@@ -15,11 +15,13 @@ from discord import app_commands
 from dotenv import dotenv_values
 
 from .brain.base import BrainError, Message, Text
-from . import phone, storage
+from . import phone, phone_safety, storage
 from .reminder_time import clock_time, local_zone
 from .reminders import Scheduler
 from .mac import battery_info, get_system_info
 from .service import BatteryAlert
+from .task_sessions import TaskManager, task_launcher
+from .tools import registry
 from .tool_data import untrusted_data
 from .transfers import discord_upload, download_attachment, save_attachment
 
@@ -132,6 +134,7 @@ class GwenDiscord(discord.Client):
         self.agent_turn = agent_turn
         self.log = logger
         self.config = config
+        self.tasks = TaskManager()
         self.started = time.monotonic()
         self.last_error = "None"
         self.battery_alert = BatteryAlert(settings.low_battery_percent)
@@ -141,6 +144,7 @@ class GwenDiscord(discord.Client):
         self.history = []
         self.turn_lock = asyncio.Lock()
         self.decision = None
+        self.phone_approval = False
         self.resetting = False
         self.text_approval = None
         self.tree = app_commands.CommandTree(self)
@@ -155,6 +159,49 @@ class GwenDiscord(discord.Client):
             callback=self.slash_status,
             allowed_contexts=app_commands.AppCommandContext(guild=False, dm_channel=True, private_channel=False),
         ))
+
+        for name, description, callback in (
+            ("stop", "Stop the current phone task.", self.slash_stop),
+            ("panic", "Stop the task and disable phone actions.", self.slash_panic),
+            ("resume", "Re-enable phone actions.", self.slash_resume),
+        ):
+            self.tree.add_command(app_commands.Command(
+                name=name, description=description, callback=callback,
+                allowed_contexts=app_commands.AppCommandContext(guild=False, dm_channel=True, private_channel=False),
+            ))
+
+    def phone_control(self, action):
+        try:
+            if action == "resume":
+                phone_safety.resume()
+                return "Phone actions are enabled. Stopped tasks remain stopped."
+            stopped = self.tasks.stop()
+            if self.phone_approval and self.decision is not None and not self.decision.done():
+                self.decision.set_result(False)
+            if action == "panic":
+                phone_safety.panic()
+                return "Phone actions disabled. Use /resume to re-enable them."
+            return "Phone task stopped." if stopped else "No active phone task."
+        except OSError:
+            self.record_error("Phone kill switch storage unavailable")
+            return "Could not update the persistent kill switch. The current bot still denies actions after panic."
+
+    async def slash_phone_control(self, interaction, action):
+        if not self.authorized(interaction.user, interaction.channel, interaction.guild_id):
+            self.log.info("ignored unauthorized Discord command")
+            with suppress(discord.HTTPException):
+                await interaction.response.defer()
+            return
+        await interaction.response.send_message(self.phone_control(action))
+
+    async def slash_stop(self, interaction: discord.Interaction):
+        await self.slash_phone_control(interaction, "stop")
+
+    async def slash_panic(self, interaction: discord.Interaction):
+        await self.slash_phone_control(interaction, "panic")
+
+    async def slash_resume(self, interaction: discord.Interaction):
+        await self.slash_phone_control(interaction, "resume")
 
     async def setup_hook(self):
         try:
@@ -232,11 +279,14 @@ class GwenDiscord(discord.Client):
             pending = "unavailable"
             self.record_error("Reminder count unavailable")
         android = await asyncio.to_thread(phone.status)
+        task = self.tasks.active
+        task_status = ("stopping" if task.stopped.is_set() else "active") + f" ({task.id})" if task else "none"
+        kill_status = "engaged" if phone_safety.is_panicked() else "off"
         uptime = int(time.monotonic() - self.started)
         return (
             f"Uptime: {uptime // 3600}h {uptime % 3600 // 60}m {uptime % 60}s\n"
             f"{system}\nAndroid: {android}\nBrain: {brain} / {model}\n"
-            f"Pending reminders: {pending}\nLast error: {self.last_error}"
+            f"Pending reminders: {pending}\nPhone kill switch: {kill_status}\nPhone task: {task_status}\nLast error: {self.last_error}"
         )
 
     async def slash_status(self, interaction: discord.Interaction):
@@ -282,8 +332,12 @@ class GwenDiscord(discord.Client):
     async def request_approval(self, channel, prompt):
         if self.settings.token in prompt or self.is_closed() or self.resetting:
             return "n"
+        phone_prompt = prompt.startswith(("Run 'phone_", "Run 'start_task'"))
+        if phone_prompt and phone_safety.is_panicked():
+            return "n"
         decision = asyncio.get_running_loop().create_future()
         self.decision = decision
+        self.phone_approval = phone_prompt
         view = ApprovalView(self.settings.owner_id, channel.id, decision, self.log)
         button_message = None
         try:
@@ -301,7 +355,11 @@ class GwenDiscord(discord.Client):
                 )
                 self.text_approval = TextApproval(channel.id, message.id, decision)
             try:
-                approved = await asyncio.wait_for(decision, timeout=APPROVAL_TIMEOUT)
+                task = self.tasks.active if phone_prompt else None
+                timeout = APPROVAL_TIMEOUT
+                if task is not None:
+                    timeout = min(timeout, max(0, task.deadline - time.monotonic()))
+                approved = await asyncio.wait_for(decision, timeout=timeout)
             except TimeoutError:
                 approved = False
             return "y" if approved else "n"
@@ -310,6 +368,7 @@ class GwenDiscord(discord.Client):
             return "n"
         finally:
             self.text_approval = None
+            self.phone_approval = False
             self.decision = None
             view.stop()
             if button_message is not None:
@@ -329,6 +388,9 @@ class GwenDiscord(discord.Client):
         channel = message.channel
         if text.casefold() in {"yes", "no"} and (self.decision is not None or message.reference):
             self.resolve_text_approval(message, text.casefold() == "yes")
+            return
+        if text.casefold() in {"/stop", "/panic", "/resume"}:
+            await self.send_text(channel, self.phone_control(text[1:].casefold()))
             return
         if text.casefold() == "/status":
             await self.send_text(channel, await self.status_text())
@@ -416,14 +478,21 @@ class GwenDiscord(discord.Client):
             deliver(self.send_text(channel, text))
 
         handler = discord_upload.set(lambda filename, data: deliver(self.upload_file(channel, filename, data)))
+        generation = self.tasks.generation
+        launcher = task_launcher.set(lambda spec: self.tasks.run(
+            spec, self.brain_factory(notice), registry, self.log, confirm, notice,
+            generation=generation,
+        ))
         try:
             brain = self.brain_factory(notice)
             self.agent_turn(brain, history, self.log, on_text=parts.append, confirm=confirm)
             flush()
         finally:
+            task_launcher.reset(launcher)
             discord_upload.reset(handler)
 
     async def close(self):
+        self.tasks.stop()
         if self.monitor is not None:
             self.monitor.cancel()
             with suppress(asyncio.CancelledError):

@@ -1,9 +1,11 @@
 import os
 import stat
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
-from . import files, mac, mac_eyes, phone, phone_eyes, reminders, search, storage, transfers, vision
+from . import files, hands, mac, mac_eyes, phone, phone_eyes, reminders, search, storage, task_sessions, transfers, vision
+from .action_audit import record_action
 from .registry import Tier, ToolRegistry
 from .tool_data import untrusted_data
 
@@ -240,6 +242,38 @@ registry.register(
 )(transfers.send_file_to_phone_chat)
 
 
+for action, description, schema in (
+    ("tap_text", "Tap a uniquely matching clickable Android element by exact label.",
+     object_schema(required=("text",), text="string")),
+    ("tap_index", "Tap a clickable index in the latest Android UI snapshot.",
+     object_schema(required=("index", "snapshot_id"), index="integer", snapshot_id="string")),
+    ("type_text", "Type limited ASCII in an already-focused ordinary Android text field.",
+     object_schema(required=("text",), text="string")),
+    ("swipe", "Swipe up, down, left or right by a small, medium or large amount.",
+     object_schema(required=("direction", "amount"), direction="string", amount="string")),
+    ("back", "Send Android Back.", object_schema()),
+    ("home", "Send Android Home.", object_schema()),
+):
+    registry.register(name=f"phone_{action}", description=description, input_schema=schema,
+                      tier=Tier.CONFIRM, prepare=partial(hands.prepare, action), audit=record_action)(hands.perform)
+
+
+registry.register(
+    name="start_task", description="Request an owner-approved phone task with a fixed goal, apps, and step budget.",
+    input_schema={
+        "type": "object",
+        "properties": {
+            "goal": {"type": "string"},
+            "allowed_apps": {"type": "array", "items": {"type": "string"}},
+            "max_steps": {"type": "integer", "minimum": 1, "maximum": 15},
+        },
+        "required": ["goal", "allowed_apps"],
+        "additionalProperties": False,
+    },
+    tier=Tier.CONFIRM, prepare=task_sessions.prepare_task,
+)(task_sessions.start_task)
+
+
 def blocked_action():
     raise ValueError("This tool is blocked.")
 
@@ -249,7 +283,6 @@ for name, description in (
     ("phone_install_app", "Installing Android apps is blocked."),
     ("phone_uninstall_app", "Uninstalling Android apps is blocked."),
     ("phone_tap", "Android taps are blocked."),
-    ("phone_swipe", "Android swipes are blocked."),
     ("phone_input_text", "Android text input is blocked."),
     ("phone_unlock", "Unlocking Android is blocked."),
     ("phone_sms", "Sending SMS is blocked."),

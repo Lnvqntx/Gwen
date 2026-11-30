@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from dotenv import dotenv_values
 
+from .phone_safety import check_enabled
 from .screen_privacy import check_android
 from .tool_data import untrusted_data, web_url
 from .workspace import MAX_TRANSFER_BYTES, read_workspace, save_workspace, workspace_parts
@@ -36,6 +37,16 @@ PULL_SCRIPT = (
 PNG = b"\x89PNG\r\n\x1a\n"
 
 
+STATUS_COMMANDS = {
+    ("devices",),
+    ("shell", "dumpsys", "battery"),
+    ("shell", "dumpsys", "window"),
+    ("shell", "getprop", "ro.product.model"),
+    ("shell", "getprop", "ro.build.version.release"),
+    ("shell", "pm", "list", "packages", "-3"),
+}
+
+
 class AdbError(ValueError):
     pass
 
@@ -49,6 +60,8 @@ class Phone:
             raise AdbError("Check PHONE_SERIAL in .env.")
 
     def run(self, args, *, serial=None, data=None, timeout=12):
+        if tuple(args) not in STATUS_COMMANDS:
+            check_enabled()
         selector = ["-s", serial] if serial else []
         try:
             result = subprocess.run(
@@ -106,17 +119,20 @@ class Phone:
 
 
 def screen_source():
+    check_enabled()
     phone = Phone()
     serial = phone.device()
     package = phone.foreground(serial)
     check_android(package)
 
     def guard():
+        check_enabled()
         current = phone.foreground(serial)
         check_android(current)
         if current != package:
             raise AdbError("The Android foreground app changed. Request a new capture.")
 
+    guard.package = package
     return phone, serial, guard
 
 
@@ -189,7 +205,7 @@ def phone_connect(address):
     return "ADB connected to the phone."
 
 
-def phone_open_app(app):
+def resolve_app(app):
     if not isinstance(app, str) or not app or len(app) > 120:
         raise ValueError("Choose an app from gwen/phone_apps.json.")
     try:
@@ -203,6 +219,11 @@ def phone_open_app(app):
     package = next((value for key, value in names.items() if key.casefold() == app.casefold() or value == app), None)
     if package is None:
         raise ValueError("That app is not in gwen/phone_apps.json.")
+    return package
+
+
+def phone_open_app(app):
+    package = resolve_app(app)
     phone = Phone()
     # Resolve only the allowlisted package's launcher activity via the system intent.
     output = phone.run(
