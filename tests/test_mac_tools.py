@@ -203,8 +203,8 @@ class WorkspaceTests(unittest.TestCase):
 class ToolTierTests(unittest.TestCase):
     def test_tool_tiers(self):
         expected = {
-            Tier.AUTO: {"get_time", "read_text_file", "get_system_info", "list_directory", "web_search", "speak", "list_voices", "get_weather", "wikipedia_search"},
-            Tier.CONFIRM: {"open_app", "open_url", "get_clipboard", "write_note", "notify"},
+            Tier.AUTO: {"get_time", "read_text_file", "get_system_info", "list_directory", "web_search", "speak", "list_voices", "get_weather", "wikipedia_search", "list_memories", "list_reminders"},
+            Tier.CONFIRM: {"open_app", "open_url", "get_clipboard", "write_note", "notify", "remember_fact", "forget_memory", "set_reminder", "cancel_reminder"},
             Tier.BLOCKED: {"run_shell", "delete_file", "send_message"},
         }
         self.assertEqual(

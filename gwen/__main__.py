@@ -1,5 +1,6 @@
 import argparse
 import logging
+import sqlite3
 import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -11,25 +12,42 @@ from .brain.base import Brain, BrainError, Message, Text, ToolCall
 from .brain.gemini import GeminiBrain
 from .brain.ollama import OllamaBrain
 from .config import Config
+from .storage import memory_prompt
+from .tool_data import untrusted_data
 from .tools import registry
 
 MAX_TOOL_ROUNDS = 8
 SYSTEM_PROMPT = Path(__file__).with_name("persona.md").read_text(encoding="utf-8").strip()
 
 
-def tool_logger():
+class ToolLogFormatter(logging.Formatter):
+    def __init__(self, token):
+        super().__init__("%(asctime)s %(message)s")
+        self.token = token
+
+    def format(self, record):
+        line = super().format(record)
+        return line.replace(self.token, "[redacted]") if self.token else line
+
+
+def tool_logger(token=""):
     logger = logging.getLogger("gwen.tools")
     logger.setLevel(logging.INFO)
     logger.propagate = False
     handler = RotatingFileHandler(
         "gwen-tools.log", maxBytes=256 * 1024, backupCount=1, encoding="utf-8"
     )
-    handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+    handler.setFormatter(ToolLogFormatter(token))
     logger.addHandler(handler)
     return logger
 
 
 def run_turn(brain: Brain, history: list[Message], logger, *, on_text=None, confirm=None):
+    try:
+        system_prompt = SYSTEM_PROMPT + memory_prompt()
+    except (sqlite3.Error, OSError):
+        logger.info("Stored memory unavailable")
+        system_prompt = SYSTEM_PROMPT
     for round_number in range(MAX_TOOL_ROUNDS + 1):
         tools = registry.definitions() if round_number < MAX_TOOL_ROUNDS else []
         started_text = False
@@ -45,7 +63,7 @@ def run_turn(brain: Brain, history: list[Message], logger, *, on_text=None, conf
             started_text = True
 
         try:
-            message = brain.generate(history, tools, SYSTEM_PROMPT, print_text)
+            message = brain.generate(history, tools, system_prompt, print_text)
         finally:
             if started_text:
                 if on_text is None:
@@ -83,7 +101,6 @@ def main(argv=()):
     args = parser.parse_args(argv)
     try:
         config = Config.load()
-        logger = tool_logger()
         with httpx.Client(timeout=60, trust_env=config.provider != "ollama") as client:
             if args.discord:
                 try:
@@ -92,8 +109,10 @@ def main(argv=()):
                     if exc.name != "discord":
                         raise
                     raise ValueError("Install Discord support with uv sync --locked --extra discord.") from None
-                run_discord(DiscordSettings.load(), config, client, logger, create_brain, run_turn)
+                settings = DiscordSettings.load()
+                run_discord(settings, config, client, tool_logger(settings.token), create_brain, run_turn)
                 return 0
+            logger = tool_logger()
             brain = create_brain(config, client)
             history = []
             print("Gwen is ready. Use /exit or Ctrl-D to quit.")
@@ -104,7 +123,7 @@ def main(argv=()):
                 if not text:
                     continue
 
-                turn_history = [*history, Message("user", (Text(text),))]
+                turn_history = [*history, Message("user", (Text("Direct user request:\n" + untrusted_data(text)),))]
                 try:
                     run_turn(brain, turn_history, logger)
                 except BrainError as exc:

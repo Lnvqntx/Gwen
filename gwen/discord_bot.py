@@ -1,9 +1,11 @@
 import asyncio
 import re
+import sqlite3
 import subprocess
 import time
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, time as clock
 
 import aiohttp
 import discord
@@ -11,6 +13,9 @@ from discord import app_commands
 from dotenv import dotenv_values
 
 from .brain.base import BrainError, Message, Text
+from . import storage
+from .reminder_time import clock_time, local_zone
+from .reminders import Scheduler
 from .mac import battery_info, get_system_info
 from .service import BatteryAlert
 from .tool_data import untrusted_data
@@ -25,6 +30,8 @@ class DiscordSettings:
     owner_id: int
     keep_awake: bool
     low_battery_percent: int = 15
+    brief_time: clock | None = None
+    home_city: str = ""
 
     @classmethod
     def load(cls):
@@ -41,7 +48,13 @@ class DiscordSettings:
         threshold = (values.get("LOW_BATTERY_PERCENT") or "15").strip()
         if not threshold.isascii() or not threshold.isdigit() or len(threshold) > 2 or not 1 <= int(threshold) <= 99:
             raise ValueError("Set LOW_BATTERY_PERCENT to a number between 1 and 99.")
-        return cls(token, int(owner), keep_awake == "true", int(threshold))
+        brief = (values.get("MORNING_BRIEF_TIME") or "").strip()
+        if brief and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", brief):
+            raise ValueError("Set MORNING_BRIEF_TIME to HH:MM or leave it blank.")
+        city = (values.get("HOME_CITY") or "").strip()
+        if len(city) > 300:
+            raise ValueError("HOME_CITY must be at most 300 characters.")
+        return cls(token, int(owner), keep_awake == "true", int(threshold), clock_time(brief) if brief else None, city)
 
 
 def split_message(text, limit=MESSAGE_LIMIT):
@@ -120,6 +133,8 @@ class GwenDiscord(discord.Client):
         self.last_error = "None"
         self.battery_alert = BatteryAlert(settings.low_battery_percent)
         self.monitor = None
+        self.battery_loaded = False
+        self.scheduler = Scheduler(settings.brief_time, settings.home_city)
         self.history = []
         self.turn_lock = asyncio.Lock()
         self.decision = None
@@ -164,7 +179,7 @@ class GwenDiscord(discord.Client):
             await self.wait_until_ready()
             try:
                 await self.background_tick()
-            except (discord.HTTPException, aiohttp.ClientError, OSError, ValueError):
+            except (discord.HTTPException, aiohttp.ClientError, OSError, ValueError, sqlite3.Error):
                 self.record_error("Background check could not complete")
             await asyncio.sleep(30)
 
@@ -175,11 +190,28 @@ class GwenDiscord(discord.Client):
         await self.send_text(owner, text)
 
     async def background_tick(self):
-        percent, state = await asyncio.to_thread(battery_info)
-        now = time.monotonic()
-        if self.battery_alert.due(percent, state, now):
+        now = datetime.now(UTC).astimezone(local_zone())
+        await self.scheduler.tick(now, self.send_owner)
+        try:
+            percent, state = await asyncio.to_thread(battery_info)
+        except (ValueError, OSError):
+            self.record_error("Battery information unavailable")
+            return
+        if not self.battery_loaded:
+            previous = await asyncio.to_thread(storage.get_state, "battery_alert")
+            if previous:
+                active, last_sent = previous.split(":", 1)
+                self.battery_alert.alerted = active == "1"
+                self.battery_alert.last_sent = float(last_sent)
+            self.battery_loaded = True
+        was_alerted = self.battery_alert.alerted
+        timestamp = now.timestamp()
+        if self.battery_alert.due(percent, state, timestamp):
             await self.send_owner(f"Low battery: {percent}% and discharging.")
-            self.battery_alert.sent(now)
+            self.battery_alert.sent(timestamp)
+        if was_alerted != self.battery_alert.alerted:
+            value = f"{int(self.battery_alert.alerted)}:{self.battery_alert.last_sent}"
+            await asyncio.to_thread(storage.set_state, "battery_alert", value)
 
     async def status_text(self):
         try:
@@ -191,11 +223,16 @@ class GwenDiscord(discord.Client):
         model = (self.config.model or "none") if self.config else "unknown"
         if self.settings.token in model or not re.fullmatch(r"[A-Za-z0-9._/-]{1,100}", model):
             model = "unavailable"
+        try:
+            pending = await asyncio.to_thread(storage.pending_count)
+        except (sqlite3.Error, OSError):
+            pending = "unavailable"
+            self.record_error("Reminder count unavailable")
         uptime = int(time.monotonic() - self.started)
         return (
             f"Uptime: {uptime // 3600}h {uptime % 3600 // 60}m {uptime % 60}s\n"
             f"{system}\nBrain: {brain} / {model}\n"
-            f"Pending reminders: 0\nLast error: {self.last_error}"
+            f"Pending reminders: {pending}\nLast error: {self.last_error}"
         )
 
     async def slash_status(self, interaction: discord.Interaction):

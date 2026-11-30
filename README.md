@@ -123,4 +123,23 @@ launchctl bootout "gui/$(id -u)/io.github.lnvqntx.gwen"
 ./scripts/uninstall_launchagent.sh
 ```
 
-After a manual stop, run the installer again to start the agent. Reinstall if you move the Gwen folder or the uv executable. In the owner DM, `/status` shows uptime, Mac battery and free space, brain, pending reminder count, and the last sanitized error. Below `LOW_BATTERY_PERCENT` (default 15), a discharging battery triggers one DM per low-battery episode during the process lifetime with a six-hour cooldown.
+After a manual stop, run the installer again to start the agent. Reinstall if you move the Gwen folder or the uv executable. In the owner DM, `/status` shows uptime, Mac battery and free space, brain, pending reminder count, and the last sanitized error. Below `LOW_BATTERY_PERCENT` (default 15), a discharging battery triggers one DM per low-battery episode with a six-hour cooldown.
+
+## Memory and reminders
+
+Gwen stores saved facts and reminders in `~/.gwen/gwen.db` using SQLite's rollback journal. Conversation history stays in memory and `/reset` clears that history. Saved facts and reminders persist. Keep the database and its backups private. Saved facts are sent to the configured brain as marked user data so they can inform future conversations.
+
+| Tool | Tier | What it does |
+| --- | --- | --- |
+| `remember_fact` | 2 | Shows the exact text and asks before saving. Up to 20 facts of 512 UTF-8 bytes each. |
+| `list_memories` | 1 | Lists saved facts and numeric IDs. |
+| `forget_memory` | 2 | Removes a saved fact by ID after approval. |
+| `set_reminder` | 2 | Shows the reminder and exact local date, time, and UTC offset before saving. Up to 100 pending reminders of 512 UTF-8 bytes each. |
+| `list_reminders` | 1 | Lists pending reminders and their IDs. |
+| `cancel_reminder` | 2 | Cancels a pending reminder by ID after approval. |
+
+Try “Remind me in 20 minutes to check the laundry” or “Remind me tomorrow at 8 am to call the dentist.” Weekdays and ISO date-times also work. If a clock change makes a time ambiguous or nonexistent, use an ISO date-time with its explicit UTC offset.
+
+Discord mode checks about every 30 seconds and delivers due reminders as owner DMs. Reminders that came due while Gwen was offline are sent after it returns with a lateness note. Run either the LaunchAgent or a foreground Discord session. A crash after Discord accepts a DM and before SQLite records it may cause a repeat. Battery alert cooldown survives restarts.
+
+Set `HOME_CITY` to your city and `MORNING_BRIEF_TIME` to a local 24-hour time such as `08:00` to receive a daily brief with the date, Open-Meteo weather, today's reminders, and battery. Leave the time blank to disable it. Reminders, battery alerts, and briefs make no scheduled LLM requests.
