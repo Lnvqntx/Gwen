@@ -1,0 +1,6 @@
+{
+  "mac_names": ["Keychain Access", "1Password", "Bitwarden", "Terminal", "iTerm", "iTerm2"],
+  "mac_bundle_ids": ["com.apple.keychainaccess", "com.apple.Terminal", "com.googlecode.iterm2", "com.1password.1password", "com.bitwarden.desktop"],
+  "android_keywords": ["bank", "pay", "wallet", "upi", "authenticator", "otp", "keepass", "bitwarden", "1password", "lastpass"],
+  "android_packages": ["com.google.android.apps.nbu.paisa.user", "com.phonepe.app", "net.one97.paytm"]
+}

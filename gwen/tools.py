@@ -3,7 +3,7 @@ import stat
 from datetime import datetime
 from pathlib import Path
 
-from . import files, mac, phone, reminders, search, storage, transfers
+from . import files, mac, mac_eyes, phone, reminders, search, storage, transfers, vision
 from .registry import Tier, ToolRegistry
 from .tool_data import untrusted_data
 
@@ -185,6 +185,18 @@ registry.register(
     name="cancel_reminder", description="Cancel a pending reminder by ID after confirmation.",
     input_schema=object_schema(required=("reminder_id",), reminder_id="integer"), tier=Tier.CONFIRM,
 )(storage.cancel_reminder)
+
+
+registry.register(
+    name="mac_frontmost_app", description="Read the name of the foreground Mac app.",
+    input_schema=object_schema(), tier=Tier.AUTO,
+)(mac_eyes.mac_frontmost_app)
+
+registry.register(
+    name="mac_describe_screen",
+    description="Describe the current Mac screen. Set keep=true only if the user asks to keep the screenshot.",
+    input_schema=object_schema(keep="boolean"), tier=Tier.CONFIRM, confirmation_note=vision.VISION_PERMISSION,
+)(mac_eyes.mac_describe_screen)
 
 
 for function, description, schema, tier, note in (
