@@ -1,3 +1,4 @@
+import argparse
 import logging
 import sys
 from logging.handlers import RotatingFileHandler
@@ -28,23 +29,29 @@ def tool_logger():
     return logger
 
 
-def run_turn(brain: Brain, history: list[Message], logger):
+def run_turn(brain: Brain, history: list[Message], logger, *, on_text=None, confirm=None):
     for round_number in range(MAX_TOOL_ROUNDS + 1):
         tools = registry.definitions() if round_number < MAX_TOOL_ROUNDS else []
         started_text = False
 
         def print_text(text):
             nonlocal started_text
-            if not started_text:
-                print("Gwen: ", end="", flush=True)
-                started_text = True
-            print(text, end="", flush=True)
+            if on_text is not None:
+                on_text(text)
+            else:
+                if not started_text:
+                    print("Gwen: ", end="", flush=True)
+                print(text, end="", flush=True)
+            started_text = True
 
         try:
             message = brain.generate(history, tools, SYSTEM_PROMPT, print_text)
         finally:
             if started_text:
-                print()
+                if on_text is None:
+                    print()
+                else:
+                    on_text("\n")
 
         calls = [part for part in message.parts if isinstance(part, ToolCall)]
         if calls and not tools:
@@ -53,7 +60,8 @@ def run_turn(brain: Brain, history: list[Message], logger):
         if not calls:
             return
 
-        results = tuple(registry.execute(call, logger) for call in calls)
+        options = {} if confirm is None else {"confirm": confirm}
+        results = tuple(registry.execute(call, logger, **options) for call in calls)
         history.append(Message("user", results))
 
 
@@ -61,19 +69,31 @@ def show_notice(message):
     print(f"Gwen: {message}", file=sys.stderr)
 
 
-def create_brain(config, client) -> Brain:
+def create_brain(config, client, notice=show_notice) -> Brain:
     if config.provider == "ollama":
         return OllamaBrain(client)
     if config.provider == "anthropic":
-        return AnthropicBrain(client, config.api_key, config.model, show_notice)
-    return GeminiBrain(client, config.api_key, config.model, show_notice)
+        return AnthropicBrain(client, config.api_key, config.model, notice)
+    return GeminiBrain(client, config.api_key, config.model, notice)
 
 
-def main():
+def main(argv=()):
+    parser = argparse.ArgumentParser(prog="python -m gwen")
+    parser.add_argument("--discord", action="store_true", help="Use owner-only Discord DMs.")
+    args = parser.parse_args(argv)
     try:
         config = Config.load()
         logger = tool_logger()
         with httpx.Client(timeout=60, trust_env=config.provider != "ollama") as client:
+            if args.discord:
+                try:
+                    from .discord_bot import DiscordSettings, run_discord
+                except ModuleNotFoundError as exc:
+                    if exc.name != "discord":
+                        raise
+                    raise ValueError("Install Discord support with uv sync --locked --extra discord.") from None
+                run_discord(DiscordSettings.load(), config, client, logger, create_brain, run_turn)
+                return 0
             brain = create_brain(config, client)
             history = []
             print("Gwen is ready. Use /exit or Ctrl-D to quit.")
@@ -100,4 +120,4 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

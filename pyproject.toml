@@ -8,6 +8,9 @@ dependencies = [
     "python-dotenv==1.2.1",
 ]
 
+[project.optional-dependencies]
+discord = ["discord.py==2.6.4"]
+
 [tool.uv]
 package = false
 no-build = true
