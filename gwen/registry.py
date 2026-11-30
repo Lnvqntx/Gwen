@@ -21,19 +21,20 @@ class Tool:
     input_schema: dict[str, Any]
     function: Callable[..., str]
     tier: Tier
+    confirmation_note: str
 
 
 class ToolRegistry:
     def __init__(self):
         self._tools: dict[str, Tool] = {}
 
-    def register(self, *, name, description, input_schema, tier):
+    def register(self, *, name, description, input_schema, tier, confirmation_note=""):
         tier = Tier(tier)
 
         def decorate(function):
             if name in self._tools:
                 raise ValueError(f"Duplicate tool: {name}")
-            self._tools[name] = Tool(name, description, input_schema, function, tier)
+            self._tools[name] = Tool(name, description, input_schema, function, tier, confirmation_note)
             return function
 
         return decorate
@@ -54,7 +55,7 @@ class ToolRegistry:
                 outcome, content = "unknown", "Unknown tool."
             elif tool.tier == Tier.BLOCKED:
                 outcome, content = "blocked", "This tool is blocked."
-            elif tool.tier == Tier.CONFIRM and not self._approved(name, arguments, confirm):
+            elif tool.tier == Tier.CONFIRM and not self._approved(tool, arguments, confirm):
                 outcome, content = "declined", "User declined this tool call."
             else:
                 try:
@@ -70,9 +71,12 @@ class ToolRegistry:
         return ToolResult(call, content, is_error=outcome != "ok")
 
     @staticmethod
-    def _approved(name, arguments, confirm):
+    def _approved(tool, arguments, confirm):
         try:
             details = json.dumps(arguments, ensure_ascii=True)
-            return confirm(f"Run {name!r} with {details}? [y/n] ").strip().lower() == "y"
+            prompt = f"Run {tool.name!r} with {details}?"
+            if tool.confirmation_note:
+                prompt += f" {tool.confirmation_note}"
+            return confirm(f"{prompt} [y/n] ").strip().lower() == "y"
         except EOFError:
             return False
