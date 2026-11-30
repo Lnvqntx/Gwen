@@ -1,10 +1,10 @@
 [project]
 name = "gwen"
 version = "0.1.0"
-description = "A lightweight Claude-powered terminal assistant"
+description = "A lightweight terminal assistant with pluggable brains"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "anthropic==0.75.0",
+    "httpx==0.29.0",
     "python-dotenv==1.2.1",
 ]
 

@@ -10,7 +10,7 @@ from gwen.tools import MAX_FILE_BYTES, read_text_file, registry
 class FileToolTests(unittest.TestCase):
     def test_demo_tools_only(self):
         self.assertEqual(
-            [tool["name"] for tool in registry.definitions()],
+            [tool.name for tool in registry.definitions()],
             ["get_time", "read_text_file"],
         )
 

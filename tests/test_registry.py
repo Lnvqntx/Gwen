@@ -2,6 +2,7 @@ import logging
 import unittest
 from unittest.mock import Mock
 
+from gwen.brain.base import ToolCall, ToolResult, ToolSchema
 from gwen.registry import Tier, ToolRegistry
 
 
@@ -20,21 +21,20 @@ class RegistryTests(unittest.TestCase):
         )(self.function)
 
     def execute_call(self, name="echo"):
+        call = ToolCall("toolu_1", name, {"word": "hello"})
         with self.assertLogs(self.logger, level="INFO") as logs:
-            result = self.registry.execute(
-                "toolu_1", name, {"word": "hello"}, self.logger, self.confirm
-            )
+            result = self.registry.execute(call, self.logger, self.confirm)
         self.assertIn("requested", logs.output[0])
         self.assertIn("finished", logs.output[1])
         self.assertNotIn("hello", "\n".join(logs.output))
-        self.assertEqual(result["type"], "tool_result")
-        self.assertEqual(result["tool_use_id"], "toolu_1")
+        self.assertIsInstance(result, ToolResult)
+        self.assertEqual(result.call, call)
         return result
 
     def test_registration_exposes_api_definition_and_rejects_duplicates(self):
         self.assertIs(self.register(Tier.AUTO), self.function)
         self.assertEqual(self.registry.definitions(), [
-            {"name": "echo", "description": "Echo a word.", "input_schema": self.schema}
+            ToolSchema("echo", "Echo a word.", self.schema)
         ])
         with self.assertRaises(ValueError):
             self.register(Tier.CONFIRM)
@@ -46,8 +46,8 @@ class RegistryTests(unittest.TestCase):
     def test_auto_runs_without_prompt(self):
         self.register(Tier.AUTO)
         result = self.execute_call()
-        self.assertFalse(result["is_error"])
-        self.assertEqual(result["content"], "hello")
+        self.assertFalse(result.is_error)
+        self.assertEqual(result.content, "hello")
         self.function.assert_called_once_with(word="hello")
         self.confirm.assert_not_called()
 
@@ -55,7 +55,7 @@ class RegistryTests(unittest.TestCase):
         self.register(Tier.CONFIRM)
         self.confirm.side_effect = None
         self.confirm.return_value = "Y"
-        self.assertFalse(self.execute_call()["is_error"])
+        self.assertFalse(self.execute_call().is_error)
         self.function.assert_called_once_with(word="hello")
         self.assertIn('"word": "hello"', self.confirm.call_args.args[0])
 
@@ -63,20 +63,20 @@ class RegistryTests(unittest.TestCase):
         self.register(Tier.CONFIRM)
         self.confirm.side_effect = ["n", "", EOFError()]
         for _ in range(3):
-            self.assertTrue(self.execute_call()["is_error"])
+            self.assertTrue(self.execute_call().is_error)
         self.function.assert_not_called()
 
     def test_blocked_never_runs_or_prompts(self):
         self.register(Tier.BLOCKED)
-        self.assertTrue(self.execute_call()["is_error"])
+        self.assertTrue(self.execute_call().is_error)
         self.function.assert_not_called()
         self.confirm.assert_not_called()
 
     def test_unknown_tool_returns_error(self):
-        self.assertTrue(self.execute_call()["is_error"])
+        self.assertTrue(self.execute_call().is_error)
         self.confirm.assert_not_called()
 
     def test_tool_failure_returns_error(self):
         self.register(Tier.AUTO)
         self.function.side_effect = OSError("private details")
-        self.assertEqual(self.execute_call()["content"], "Tool execution failed.")
+        self.assertEqual(self.execute_call().content, "Tool execution failed.")
