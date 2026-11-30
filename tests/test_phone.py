@@ -104,8 +104,9 @@ class PhoneTests(unittest.TestCase):
         self.assertTrue(result.is_error)
         self.assertIn("captures what is currently on the phone screen", confirm.call_args.args[0])
         self.run.assert_not_called()
-        self.replies(phone.PNG + b"data")
+        focus = b"mCurrentFocus=Window{42 u0 com.android.chrome/.MainActivity}"
+        self.replies(focus, phone.PNG + b"data", focus)
         phone.phone_screenshot()
         screenshot, = (self.home / "GwenWorkspace/phone").iterdir()
         self.assertTrue(screenshot.name.endswith(".png"))
-        self.assertEqual(self.run.call_args.args[0][-3:], ["exec-out", "screencap", "-p"])
+        self.assertIn(["exec-out", "screencap", "-p"], [call.args[0][-3:] for call in self.run.call_args_list])

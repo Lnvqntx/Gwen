@@ -3,7 +3,7 @@ import stat
 from datetime import datetime
 from pathlib import Path
 
-from . import files, mac, mac_eyes, phone, reminders, search, storage, transfers, vision
+from . import files, mac, mac_eyes, phone, phone_eyes, reminders, search, storage, transfers, vision
 from .registry import Tier, ToolRegistry
 from .tool_data import untrusted_data
 
@@ -200,6 +200,12 @@ registry.register(
 
 
 for function, description, schema, tier, note in (
+    (phone_eyes.phone_foreground_app, "Read the focused Android app package.",
+     object_schema(), Tier.AUTO, ""),
+    (phone_eyes.phone_describe_screen, "Describe Android's current screen. Set keep=true only when explicitly asked.",
+     object_schema(keep="boolean"), Tier.CONFIRM, vision.VISION_PERMISSION),
+    (phone_eyes.phone_read_ui, "Read a redacted list of visible Android interface elements.",
+     object_schema(), Tier.CONFIRM, "This reads screen text and may include private information."),
     (phone.phone_status, "Check Android connection, model, version, and battery.",
      object_schema(), Tier.AUTO, ""),
     (phone.list_phone_apps, "List installed third-party Android packages.",
