@@ -104,3 +104,23 @@ uv run --locked --extra discord python -m unittest discover -s tests -v
 ```
 
 For a Mac smoke test, start Gwen and ask it to use `get_system_info`. Then ask it to open Calculator, check the exact tool and arguments in the prompt, and type `n` to verify that it does not open. Repeat with `y` to verify that it does. Check `gwen-tools.log` for the outcomes.
+
+## Start Gwen automatically at login
+
+On the Mac, configure and test Discord mode first. From the folder you plan to keep Gwen in, run:
+
+```sh
+uv sync --locked --extra discord
+./scripts/install_launchagent.sh
+```
+
+The per-user agent starts in your signed-in session and retries unsuccessful exits with a 30-second launch throttle. Discord resumes its gateway session when possible and backs off on transient connection failures. The agent reads secrets from the project's `.env`; its plist only holds paths and arguments. Check the rotating `gwen-tools.log` in the Gwen directory. To diagnose startup configuration problems, stop the agent and run Discord mode in the foreground.
+
+```sh
+launchctl print "gui/$(id -u)/io.github.lnvqntx.gwen"
+launchctl kickstart -k "gui/$(id -u)/io.github.lnvqntx.gwen"
+launchctl bootout "gui/$(id -u)/io.github.lnvqntx.gwen"
+./scripts/uninstall_launchagent.sh
+```
+
+After a manual stop, run the installer again to start the agent. Reinstall if you move the Gwen folder or the uv executable. In the owner DM, `/status` shows uptime, Mac battery and free space, brain, pending reminder count, and the last sanitized error. Below `LOW_BATTERY_PERCENT` (default 15), a discharging battery triggers one DM per low-battery episode during the process lifetime with a six-hour cooldown.
