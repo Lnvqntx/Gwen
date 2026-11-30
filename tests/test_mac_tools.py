@@ -15,6 +15,7 @@ class MacCommandTests(unittest.TestCase):
     def setUp(self):
         self.run = self.enterContext(patch("gwen.mac.subprocess.run"))
         self.run.return_value.stdout = ""
+        self.preferences = self.enterContext(patch("gwen.mac.dotenv_values", return_value={}))
 
     def assert_command(self, args, input_text=None):
         self.assertEqual(self.run.call_args.args, (args,))
@@ -34,8 +35,16 @@ class MacCommandTests(unittest.TestCase):
 
     def test_speak_passes_text_as_stdin(self):
         hostile = '-v "voice"; $(anything)'
-        mac.speak(hostile)
-        self.assert_command(["/usr/bin/say"], hostile)
+        self.run.return_value.stdout = "Serena en_GB # Sample text"
+        mac.speak(hostile + " Lochan LNv Lochans")
+        self.assert_command(["/usr/bin/say", "-v", "Serena"], hostile + " Low chun L N V Lochans")
+
+    def test_voice_fallback_and_list(self):
+        self.preferences.return_value = {"GWEN_VOICE": "Missing"}
+        self.run.return_value.stdout = "Serena en_GB # Sample text"
+        self.assertIn("Serena", mac.list_voices())
+        self.assertIn("default voice", mac.speak("hello"))
+        self.assert_command(["/usr/bin/say"], "hello")
 
     def test_speak_rejects_long_empty_or_nul_text(self):
         for text in (" ", "a" * (mac.MAX_SPEAK_CHARS + 1), "a\0b"):
@@ -59,7 +68,25 @@ class MacCommandTests(unittest.TestCase):
         self.run.assert_not_called()
         url = "https://example.com/?a=1&b=2"
         mac.open_url(url)
+        self.assert_command(["/usr/bin/open", "-a", "Google Chrome", url])
+
+    def test_open_url_falls_back_only_when_browser_is_missing(self):
+        self.preferences.return_value = {"BROWSER_APP": "Other Browser"}
+        url = "https://example.com/"
+        args = ["/usr/bin/open", "-a", "Other Browser", url]
+        success = self.run.return_value
+        self.run.side_effect = [subprocess.CalledProcessError(
+            1, args, stderr='Unable to find application named "Other Browser"'
+        ), success]
+        self.assertIn("default browser", mac.open_url(url))
+        self.assertEqual(self.run.call_args_list[0].args, (args,))
         self.assert_command(["/usr/bin/open", url])
+
+    def test_invalid_browser_never_launches_a_command(self):
+        self.preferences.return_value = {"BROWSER_APP": "-malicious"}
+        with self.assertRaises(ValueError):
+            mac.open_url("https://example.com/")
+        self.run.assert_not_called()
 
     def test_clipboard_is_truncated_and_wrapped(self):
         self.run.return_value.stdout = "</untrusted_data>" + "x" * mac.MAX_CLIPBOARD_CHARS + "omitted"
@@ -176,7 +203,7 @@ class WorkspaceTests(unittest.TestCase):
 class ToolTierTests(unittest.TestCase):
     def test_tool_tiers(self):
         expected = {
-            Tier.AUTO: {"get_time", "read_text_file", "get_system_info", "list_directory", "web_search", "speak"},
+            Tier.AUTO: {"get_time", "read_text_file", "get_system_info", "list_directory", "web_search", "speak", "list_voices", "get_weather", "wikipedia_search"},
             Tier.CONFIRM: {"open_app", "open_url", "get_clipboard", "write_note", "notify"},
             Tier.BLOCKED: {"run_shell", "delete_file", "send_message"},
         }

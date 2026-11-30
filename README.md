@@ -57,18 +57,27 @@ When Gemini throttles requests, Gwen retries up to three times with backoff. If 
 | `read_text_file` | 1 | Reads up to 16 KiB of UTF-8 text from a regular file inside your home folder. Blocks `.env`. |
 | `get_system_info` | 1 | Shows battery level and charging state, free space on the home volume, macOS version, and local time. |
 | `list_directory` | 1 | Lists up to 50 visible names inside your home folder. Defaults to home and skips hidden names, including `.env`. |
-| `web_search` | 1 | Returns up to five DuckDuckGo titles, URLs, and snippets. No API key required. |
+| `web_search` | 1 | Looks up Wikipedia first. DuckDuckGo HTML is the fallback and provides up to five results. |
+| `get_weather` | 1 | Gets current conditions and a three-day forecast from Open-Meteo. |
+| `wikipedia_search` | 1 | Finds a matching English Wikipedia article and returns its REST summary. |
+| `list_voices` | 1 | Lists voices installed on your Mac. |
 | `speak` | 1 | Reads up to 500 characters aloud using the built-in Mac voice. |
 | `open_app` | 2 | Opens a named app. Names use letters, numbers, and spaces. |
-| `open_url` | 2 | Opens an HTTP or HTTPS URL in the default browser. |
+| `open_url` | 2 | Opens an HTTP or HTTPS URL in `BROWSER_APP`, or the system default if it is missing. |
 | `get_clipboard` | 2 | Reads up to 4,000 characters of clipboard text. |
-| `write_note` | 2 | Saves up to 16 KiB to a simple `.txt` filename in `~/GwenWorkspace`. Replacing a note requires `overwrite: true` and an explicit overwrite confirmation. |
+| `write_note` | 2 | Saves up to 16 KiB to a simple `.txt` filename in `~/GwenWorkspace`. Only an explicit request to overwrite can replace a note. Replacement requires `overwrite: true` and an explicit overwrite confirmation. |
 | `notify` | 2 | Displays a local Mac notification with a title and message. |
 | `run_shell`, `delete_file`, `send_message` | 3 | Always blocked. |
 
 Tier 1 runs automatically. Tier 2 shows the exact tool name and arguments and runs only after you type `y`. Tier 3 always returns an error. The rotating `gwen-tools.log` records every attempt and outcome and omits arguments and returned content.
 
 Directory names, file text, clipboard text, and search results go to the selected provider as marked untrusted data. Only ask Gwen to read content you are comfortable sharing with that provider. DuckDuckGo receives the search query and may temporarily throttle it or present a challenge. Google Search grounding is unavailable on the free API tier for Gwen's default model. [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.5-flash-lite)
+
+## Mac preferences
+
+Set `BROWSER_APP` in `.env` to a name such as `"Google Chrome"`. Set `GWEN_VOICE` to an installed voice name. It defaults to Serena, and Gwen reports when it speaks using the system default instead. Edit `gwen/pronunciations.json` to add case-sensitive pronunciations. Substitutions apply only to speech.
+
+Open-Meteo and Wikipedia require no API keys for these public lookups. Searches and weather queries are sent to the corresponding public service.
 
 ## Tests
 

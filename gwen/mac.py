@@ -1,9 +1,12 @@
+import json
 import platform
 import re
 import shutil
 import subprocess
 from datetime import datetime
 from pathlib import Path
+
+from dotenv import dotenv_values
 
 from .tool_data import untrusted_data, web_url
 
@@ -15,6 +18,12 @@ end run
 """
 
 
+class MacCommandError(ValueError):
+    def __init__(self, stderr):
+        super().__init__("The macOS command failed or timed out.")
+        self.stderr = stderr
+
+
 def mac_command(args, *, input_text=None, timeout=10):
     try:
         result = subprocess.run(
@@ -23,6 +32,8 @@ def mac_command(args, *, input_text=None, timeout=10):
         )
     except FileNotFoundError:
         raise ValueError("This command requires macOS.") from None
+    except subprocess.CalledProcessError as exc:
+        raise MacCommandError(exc.stderr or "") from None
     except (OSError, subprocess.SubprocessError):
         raise ValueError("The macOS command failed or timed out.") from None
     return result.stdout
@@ -52,22 +63,66 @@ def get_system_info():
     return f"Battery: {battery_status}\nFree disk space: {free:.2f} GiB\nmacOS: {version}\nTime: {now}"
 
 
+def voice_names():
+    output = mac_command(["/usr/bin/say", "-v", "?"])
+    names = re.findall(r"^(.+?)\s+[a-z]{2,3}_[A-Za-z0-9_]+\s+#", output, re.MULTILINE)
+    return names
+
+
+def list_voices():
+    names = voice_names()
+    return untrusted_data("\n".join(names[:200]) or "No installed voices found.")
+
+
+def pronounce(text):
+    path = Path(__file__).with_name("pronunciations.json")
+    try:
+        mapping = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(mapping, dict) or any(
+            not word or not isinstance(value, str) for word, value in mapping.items()
+        ):
+            raise ValueError
+    except (OSError, ValueError):
+        raise ValueError("Check gwen/pronunciations.json for a valid pronunciation map.") from None
+    if mapping:
+        words = "|".join(re.escape(word) for word in sorted(mapping, key=len, reverse=True))
+        text = re.sub(rf"(?<!\w)(?:{words})(?!\w)", lambda match: mapping[match[0]], text)
+    return bounded_text(text, "speech text after pronunciation substitutions", MAX_SPEAK_CHARS * 2)
+
+
 def speak(text):
-    # With no text arguments, say reads the words from stdin.
-    mac_command(["/usr/bin/say"], input_text=bounded_text(text, "speech text", MAX_SPEAK_CHARS), timeout=60)
-    return "Spoke the text."
+    text = pronounce(bounded_text(text, "speech text", MAX_SPEAK_CHARS))
+    # Keep say's embedded speech commands out of otherwise plain speech.
+    text = text.replace("[[", "[ [")
+    voice = dotenv_values(".env", interpolate=False).get("GWEN_VOICE") or "Serena"
+    installed = voice in voice_names()
+    args = ["/usr/bin/say", "-v", voice] if installed else ["/usr/bin/say"]
+    mac_command(args, input_text=text, timeout=60)
+    return "Spoke the text." if installed else "Configured voice unavailable. Used the default voice."
+
+
+def app_name(name):
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ]{0,79}", name):
+        raise ValueError("Provide an app name using letters, numbers, and spaces only.")
+    return name
 
 
 def open_app(name):
-    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ]{0,79}", name):
-        raise ValueError("Provide an app name using letters, numbers, and spaces only.")
-    mac_command(["/usr/bin/open", "-a", name])
+    mac_command(["/usr/bin/open", "-a", app_name(name)])
     return "Opened the app."
 
 
 def open_url(url):
-    mac_command(["/usr/bin/open", web_url(url)])
-    return "Opened the URL."
+    url = web_url(url)
+    browser = dotenv_values(".env", interpolate=False).get("BROWSER_APP") or "Google Chrome"
+    try:
+        mac_command(["/usr/bin/open", "-a", app_name(browser), url])
+    except MacCommandError as exc:
+        if "unable to find application named" not in exc.stderr.casefold():
+            raise
+        mac_command(["/usr/bin/open", url])
+        return "Configured browser is not installed. Opened the URL in the default browser."
+    return "Opened the URL in the configured browser."
 
 
 def get_clipboard():

@@ -93,9 +93,24 @@ registry.register(
 )(files.list_directory)
 
 registry.register(
-    name="web_search", description="Search the public web with DuckDuckGo and return up to five results.",
+    name="web_search", description="Find a public reference using Wikipedia first and DuckDuckGo only as a fallback.",
     input_schema=object_schema(required=("query",), query="string"), tier=Tier.AUTO,
 )(search.web_search)
+
+registry.register(
+    name="get_weather", description="Get current conditions and a three-day forecast for a city.",
+    input_schema=object_schema(required=("location",), location="string"), tier=Tier.AUTO,
+)(search.get_weather)
+
+registry.register(
+    name="wikipedia_search", description="Find a matching English Wikipedia article and summarize it.",
+    input_schema=object_schema(required=("query",), query="string"), tier=Tier.AUTO,
+)(search.wikipedia_search)
+
+registry.register(
+    name="list_voices", description="List installed macOS speech voices.",
+    input_schema=object_schema(), tier=Tier.AUTO,
+)(mac.list_voices)
 
 registry.register(
     name="speak", description="Speak up to 500 characters aloud on the Mac.",
@@ -108,7 +123,7 @@ registry.register(
 )(mac.open_app)
 
 registry.register(
-    name="open_url", description="Open an HTTP or HTTPS URL in the default browser with user confirmation.",
+    name="open_url", description="Open an HTTP or HTTPS URL in the configured browser with user confirmation.",
     input_schema=object_schema(required=("url",), url="string"), tier=Tier.CONFIRM,
 )(mac.open_url)
 
@@ -121,7 +136,7 @@ registry.register(
     name="write_note",
     description=(
         "Write a .txt note in ~/GwenWorkspace with user confirmation. "
-        "The note can be up to 16 KiB. Overwrite defaults to false."
+        "The note can be up to 16 KiB. Overwrite defaults to false. Set it true only if the user explicitly asks to replace the note."
     ),
     input_schema=object_schema(required=("filename", "text"), filename="string", text="string", overwrite="boolean"),
     tier=Tier.CONFIRM,
