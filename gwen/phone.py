@@ -117,6 +117,7 @@ def screen_source():
         if current != package:
             raise AdbError("The Android foreground app changed. Request a new capture.")
 
+    guard.package = package
     return phone, serial, guard
 
 
@@ -189,7 +190,7 @@ def phone_connect(address):
     return "ADB connected to the phone."
 
 
-def phone_open_app(app):
+def resolve_app(app):
     if not isinstance(app, str) or not app or len(app) > 120:
         raise ValueError("Choose an app from gwen/phone_apps.json.")
     try:
@@ -203,6 +204,11 @@ def phone_open_app(app):
     package = next((value for key, value in names.items() if key.casefold() == app.casefold() or value == app), None)
     if package is None:
         raise ValueError("That app is not in gwen/phone_apps.json.")
+    return package
+
+
+def phone_open_app(app):
+    package = resolve_app(app)
     phone = Phone()
     # Resolve only the allowlisted package's launcher activity via the system intent.
     output = phone.run(

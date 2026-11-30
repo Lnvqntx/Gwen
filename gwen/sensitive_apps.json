@@ -1,6 +1,77 @@
 {
-  "mac_names": ["Keychain Access", "1Password", "Bitwarden", "Terminal", "iTerm", "iTerm2"],
-  "mac_bundle_ids": ["com.apple.keychainaccess", "com.apple.Terminal", "com.googlecode.iterm2", "com.1password.1password", "com.bitwarden.desktop"],
-  "android_keywords": ["bank", "pay", "wallet", "upi", "authenticator", "otp", "keepass", "bitwarden", "1password", "lastpass"],
-  "android_packages": ["com.google.android.apps.nbu.paisa.user", "com.phonepe.app", "net.one97.paytm"]
+  "mac_names": [
+    "Keychain Access",
+    "1Password",
+    "Bitwarden",
+    "Terminal",
+    "iTerm",
+    "iTerm2"
+  ],
+  "mac_bundle_ids": [
+    "com.apple.keychainaccess",
+    "com.apple.Terminal",
+    "com.googlecode.iterm2",
+    "com.1password.1password",
+    "com.bitwarden.desktop"
+  ],
+  "android_keywords": [
+    "bank",
+    "pay",
+    "wallet",
+    "upi",
+    "authenticator",
+    "otp",
+    "keepass",
+    "bitwarden",
+    "1password",
+    "lastpass"
+  ],
+  "android_packages": [
+    "com.google.android.apps.nbu.paisa.user",
+    "com.phonepe.app",
+    "net.one97.paytm"
+  ],
+  "action_packages": [
+    "com.android.settings",
+    "com.android.vending",
+    "com.google.android.packageinstaller",
+    "com.android.packageinstaller"
+  ],
+  "action_keywords": [
+    "installer",
+    "dialer",
+    "contacts",
+    "telecom",
+    "mms",
+    "messaging"
+  ],
+  "sensitive_words": [
+    "send",
+    "post",
+    "publish",
+    "tweet",
+    "share",
+    "reply",
+    "pay",
+    "purchase",
+    "buy",
+    "order",
+    "checkout",
+    "confirm",
+    "delete",
+    "remove",
+    "transfer",
+    "submit",
+    "place order",
+    "call",
+    "dial",
+    "install",
+    "uninstall",
+    "sign out",
+    "log out",
+    "erase",
+    "reset",
+    "allow",
+    "grant"
+  ]
 }

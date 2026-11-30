@@ -1,4 +1,8 @@
+import hashlib
 import json
+import time
+from dataclasses import dataclass
+from uuid import uuid4
 import re
 import shlex
 import xml.etree.ElementTree as ET
@@ -59,7 +63,7 @@ def visible_nodes(root):
         stack.append(iter(node))
 
 
-def parse_ui(data):
+def ui_tree(data):
     if len(data) > MAX_XML_BYTES:
         raise ValueError("The Android UI dump exceeds the size limit.")
     try:
@@ -72,7 +76,11 @@ def parse_ui(data):
     except (UnicodeError, ET.ParseError, ValueError):
         raise ValueError("Android returned an invalid UI dump.") from None
 
-    lines = []
+    return root
+
+
+def ui_elements(root):
+    elements = []
     for node in visible_nodes(root):
         attrs = node.attrib
         text = attrs.get("text", "")
@@ -88,22 +96,64 @@ def parse_ui(data):
         left, top, right, bottom = map(int, match.groups())
         if right <= left or bottom <= top or right <= 0 or bottom <= 0:
             continue
-        if len(lines) == MAX_ELEMENTS:
-            lines.append("[More elements omitted]")
-            break
-        lines.append(json.dumps({
-            "text": text[:MAX_FIELD_CHARS],
-            "content-desc": desc[:MAX_FIELD_CHARS],
-            "resource-id": resource[:MAX_FIELD_CHARS],
-            "clickable": clickable,
-            "bounds": bounds,
-        }, ensure_ascii=False, separators=(",", ":")))
-    return untrusted_data("\n".join(lines) or "No visible elements after redaction.")
+        elements.append({
+            "text": text, "content-desc": desc, "resource-id": resource,
+            "clickable": clickable, "bounds": bounds, "package": attrs.get("package", ""),
+            "enabled": attrs.get("enabled", "true") == "true",
+        })
+    return elements
+
+
+def format_ui(elements, snapshot_id=None):
+    lines = [f"Snapshot: {snapshot_id}"] if snapshot_id else []
+    if not elements:
+        lines.append("No visible elements after redaction.")
+    for index, element in enumerate(elements[:MAX_ELEMENTS], 1):
+        row = {key: value[:MAX_FIELD_CHARS] if isinstance(value, str) else value
+               for key, value in element.items() if key not in {"package", "enabled"}}
+        if snapshot_id:
+            row["index"] = index
+        lines.append(json.dumps(row, ensure_ascii=False, separators=(",", ":")))
+    if len(elements) > MAX_ELEMENTS:
+        lines.append("[More elements omitted]")
+    return untrusted_data("\n".join(lines))
+
+
+def parse_ui(data):
+    return format_ui(ui_elements(ui_tree(data)))
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    id: str
+    when: float
+    serial: str
+    package: str
+    digest: str
+    root: ET.Element
+    elements: list
+
+    def display(self):
+        return format_ui(self.elements, self.id)
+
+
+latest_snapshot = None
+
+
+def read_snapshot(phone, serial, package, guard, *, publish=True):
+    global latest_snapshot
+    guard()
+    data = phone.run(["shell", "-T", "sh", "-c", shlex.quote(DUMP_SCRIPT)],
+                     serial=serial, timeout=30)
+    guard()
+    root = ui_tree(data)
+    snapshot = Snapshot(uuid4().hex, time.monotonic(), serial, package,
+                        hashlib.sha256(data).hexdigest(), root, ui_elements(root))
+    if publish:
+        latest_snapshot = snapshot
+    return snapshot
 
 
 def phone_read_ui():
     phone, serial, guard = screen_source()
-    data = phone.run(["shell", "-T", "sh", "-c", shlex.quote(DUMP_SCRIPT)],
-                     serial=serial, timeout=30)
-    guard()
-    return parse_ui(data)
+    return read_snapshot(phone, serial, guard.package, guard).display()

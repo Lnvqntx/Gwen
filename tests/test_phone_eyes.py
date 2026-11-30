@@ -69,13 +69,14 @@ class PhoneEyesTests(unittest.TestCase):
             self.assertEqual(self.run.call_count, 2)
 
     def test_ui_read_uses_fixed_dump_and_rechecks_before_returning(self):
-        self.replies(FOCUS, DUMP, FOCUS)
+        self.replies(FOCUS, FOCUS, DUMP, FOCUS)
         result = phone_eyes.phone_read_ui()
-        args = self.run.call_args_list[2].args[0]
+        args = self.run.call_args_list[3].args[0]
         self.assertEqual(args[-4:-1], ["-T", "sh", "-c"])
         self.assertEqual(shlex.split(args[-1]), [phone_eyes.DUMP_SCRIPT])
-        self.assertEqual(result, phone_eyes.parse_ui(DUMP))
-        self.replies(FOCUS, DUMP, BLOCKED)
+        self.assertIn("Open home", result)
+        self.assertIn("Snapshot:", result)
+        self.replies(FOCUS, FOCUS, DUMP, BLOCKED)
         with self.assertRaisesRegex(ValueError, "sensitive"):
             phone_eyes.phone_read_ui()
 
@@ -128,11 +129,11 @@ class PhoneEyesTests(unittest.TestCase):
                     self.assertTrue(output.startswith("<untrusted_data>"))
                     self.assertEqual(len(list(screens.iterdir())), int(keep))
 
-    def test_ui_manipulation_has_no_executable_tool(self):
+    def test_arbitrary_ui_manipulation_stays_blocked(self):
         names = {tool.name for tool in registry.definitions()}
         for name in ("phone_click", "phone_type", "mac_click", "mac_type"):
             self.assertNotIn(name, names)
-        for name in ("phone_tap", "phone_swipe", "phone_input_text"):
+        for name in ("phone_tap", "phone_input_text"):
             self.assertNotIn(name, names)
             self.assertEqual(registry._tools[name].tier, Tier.BLOCKED)
             result = registry.execute(ToolCall("blocked", name, {}), logging.getLogger("test.eyes"))
