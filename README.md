@@ -51,10 +51,24 @@ When Gemini throttles requests, Gwen retries up to three times with backoff. If 
 
 ## Tools
 
-- `get_time` returns your local time and UTC offset. Ask Gwen to use it to check the current time.
-- `read_text_file` reads regular UTF-8 files up to 16 KiB. Relative paths start at your home directory. Paths that resolve outside your home and `.env` files are rejected. The file contents are sent to the selected provider as tool results, so use a file you are comfortable sharing with the API.
+| Tool | Tier | What it does |
+| --- | --- | --- |
+| `get_time` | 1 | Returns the local date, time, and UTC offset. |
+| `read_text_file` | 1 | Reads up to 16 KiB of UTF-8 text from a regular file inside your home folder. Blocks `.env`. |
+| `get_system_info` | 1 | Shows battery level and charging state, free space on the home volume, macOS version, and local time. |
+| `list_directory` | 1 | Lists up to 50 visible names inside your home folder. Defaults to home and skips hidden names, including `.env`. |
+| `web_search` | 1 | Returns up to five DuckDuckGo titles, URLs, and snippets. No API key required. |
+| `speak` | 1 | Reads up to 500 characters aloud using the built-in Mac voice. |
+| `open_app` | 2 | Opens a named app. Names use letters, numbers, and spaces. |
+| `open_url` | 2 | Opens an HTTP or HTTPS URL in the default browser. |
+| `get_clipboard` | 2 | Reads up to 4,000 characters of clipboard text. |
+| `write_note` | 2 | Saves up to 16 KiB to a simple `.txt` filename in `~/GwenWorkspace`. Replacing a note requires `overwrite: true` and an explicit overwrite confirmation. |
+| `notify` | 2 | Displays a local Mac notification with a title and message. |
+| `run_shell`, `delete_file`, `send_message` | 3 | Always blocked. |
 
-Both demo tools run automatically (tier 1). The decorator registry also supports tier 2, which prompts for `y/n` and runs only on `y`, and tier 3, which returns an error to the provider without invoking the tool. The local `gwen-tools.log` records attempted calls and outcomes. It rotates at 256 KiB with one backup and omits tool arguments and file contents.
+Tier 1 runs automatically. Tier 2 shows the exact tool name and arguments and runs only after you type `y`. Tier 3 always returns an error. The rotating `gwen-tools.log` records every attempt and outcome and omits arguments and returned content.
+
+Directory names, file text, clipboard text, and search results go to the selected provider as marked untrusted data. Only ask Gwen to read content you are comfortable sharing with that provider. DuckDuckGo receives the search query and may temporarily throttle it or present a challenge. Google Search grounding is unavailable on the free API tier for Gwen's default model. [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.5-flash-lite)
 
 ## Tests
 
@@ -64,4 +78,4 @@ Run the offline tests from the Gwen folder. They use the standard library's `uni
 uv run --locked python -m unittest discover -s tests -v
 ```
 
-For a live smoke test, start Gwen and ask it to use `get_time`. Then ask a follow-up about the UTC offset and check `gwen-tools.log` for the call and outcome.
+For a Mac smoke test, start Gwen and ask it to use `get_system_info`. Then ask it to open Calculator, check the exact tool and arguments in the prompt, and type `n` to verify that it does not open. Repeat with `y` to verify that it does. Check `gwen-tools.log` for the outcomes.

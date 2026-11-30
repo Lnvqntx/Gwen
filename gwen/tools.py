@@ -3,7 +3,9 @@ import stat
 from datetime import datetime
 from pathlib import Path
 
+from . import files, mac, search
 from .registry import Tier, ToolRegistry
+from .tool_data import untrusted_data
 
 MAX_FILE_BYTES = 16 * 1024
 registry = ToolRegistry()
@@ -34,29 +36,12 @@ def get_time():
     tier=Tier.AUTO,
 )
 def read_text_file(path):
-    if not isinstance(path, str) or not path:
-        raise ValueError("Provide a non-empty path string.")
-
-    try:
-        home = Path.home().resolve(strict=True)
-        target = (home / Path(path).expanduser()).resolve(strict=True)
-        parts = target.relative_to(home).parts
-    except (ValueError, OSError, RuntimeError):
-        raise ValueError("Provide an existing path inside the home directory.") from None
-
+    home, parts = files.home_path(path)
     if not parts or ".env" in (Path(path).name.casefold(), parts[-1].casefold()):
         raise ValueError("This path is unavailable to the file reader.")
 
-    # Walk from an open home directory without following replacement symlinks.
-    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
-        directory = os.open(home, directory_flags)
-        try:
-            for part in parts[:-1]:
-                child = os.open(part, directory_flags, dir_fd=directory)
-                os.close(directory)
-                directory = child
-
+        with files.open_directory(home, parts[:-1]) as directory:
             # Nonblocking open keeps a replaced file or a FIFO from hanging chat.
             flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
             with os.fdopen(os.open(parts[-1], flags, dir_fd=directory), "rb") as file:
@@ -73,8 +58,6 @@ def read_text_file(path):
                 if info.st_size > MAX_FILE_BYTES:
                     raise ValueError("The file exceeds 16 KiB.")
                 data = file.read(MAX_FILE_BYTES + 1)
-        finally:
-            os.close(directory)
     except OSError:
         raise ValueError("The file could not be opened or read.") from None
 
@@ -83,6 +66,84 @@ def read_text_file(path):
     if b"\0" in data:
         raise ValueError("The file contains binary data.")
     try:
-        return data.decode("utf-8")
+        return untrusted_data(data.decode("utf-8"))
     except UnicodeDecodeError:
         raise ValueError("The file must contain UTF-8 text.") from None
+
+
+def object_schema(*, required=(), **types):
+    schema = {
+        "type": "object",
+        "properties": {name: {"type": kind} for name, kind in types.items()},
+        "additionalProperties": False,
+    }
+    if required:
+        schema["required"] = list(required)
+    return schema
+
+
+registry.register(
+    name="get_system_info", description="Get Mac battery level and charging state, free disk space, macOS version, and time.",
+    input_schema=object_schema(), tier=Tier.AUTO,
+)(mac.get_system_info)
+
+registry.register(
+    name="list_directory", description="List up to 50 visible names in a home directory. Path defaults to your home.",
+    input_schema=object_schema(path="string"), tier=Tier.AUTO,
+)(files.list_directory)
+
+registry.register(
+    name="web_search", description="Search the public web with DuckDuckGo and return up to five results.",
+    input_schema=object_schema(required=("query",), query="string"), tier=Tier.AUTO,
+)(search.web_search)
+
+registry.register(
+    name="speak", description="Speak up to 500 characters aloud on the Mac.",
+    input_schema=object_schema(required=("text",), text="string"), tier=Tier.AUTO,
+)(mac.speak)
+
+registry.register(
+    name="open_app", description="Open an application by name with user confirmation.",
+    input_schema=object_schema(required=("name",), name="string"), tier=Tier.CONFIRM,
+)(mac.open_app)
+
+registry.register(
+    name="open_url", description="Open an HTTP or HTTPS URL in the default browser with user confirmation.",
+    input_schema=object_schema(required=("url",), url="string"), tier=Tier.CONFIRM,
+)(mac.open_url)
+
+registry.register(
+    name="get_clipboard", description="Read up to 4,000 characters from the clipboard with user confirmation.",
+    input_schema=object_schema(), tier=Tier.CONFIRM,
+)(mac.get_clipboard)
+
+registry.register(
+    name="write_note",
+    description=(
+        "Write a .txt note in ~/GwenWorkspace with user confirmation. "
+        "The note can be up to 16 KiB. Overwrite defaults to false."
+    ),
+    input_schema=object_schema(required=("filename", "text"), filename="string", text="string", overwrite="boolean"),
+    tier=Tier.CONFIRM,
+    confirmation_note="With overwrite=true, this can overwrite an existing note.",
+)(files.write_note)
+
+registry.register(
+    name="notify", description="Show a local Mac notification with user confirmation.",
+    input_schema=object_schema(required=("title", "message"), title="string", message="string"),
+    tier=Tier.CONFIRM,
+)(mac.notify)
+
+
+def blocked_action():
+    raise ValueError("This tool is blocked.")
+
+
+for name, description in (
+    ("run_shell", "Running arbitrary shell commands is blocked."),
+    ("delete_file", "Deleting user files is blocked."),
+    ("send_message", "Sending messages to other people or services is blocked."),
+):
+    registry.register(
+        name=name, description=description, input_schema=object_schema(), tier=Tier.BLOCKED,
+    )(blocked_action)
