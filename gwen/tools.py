@@ -3,7 +3,7 @@ import stat
 from datetime import datetime
 from pathlib import Path
 
-from . import files, mac, search
+from . import files, mac, reminders, search, storage
 from .registry import Tier, ToolRegistry
 from .tool_data import untrusted_data
 
@@ -148,6 +148,43 @@ registry.register(
     input_schema=object_schema(required=("title", "message"), title="string", message="string"),
     tier=Tier.CONFIRM,
 )(mac.notify)
+
+
+registry.register(
+    name="remember_fact",
+    description="Save a fact for future conversations after showing its exact text for confirmation.",
+    input_schema=object_schema(required=("text",), text="string"), tier=Tier.CONFIRM,
+)(storage.remember_fact)
+
+registry.register(
+    name="list_memories", description="List stored facts and their numeric IDs.",
+    input_schema=object_schema(), tier=Tier.AUTO,
+)(storage.list_memories)
+
+registry.register(
+    name="forget_memory", description="Forget a stored fact by numeric ID after confirmation.",
+    input_schema=object_schema(required=("memory_id",), memory_id="integer"), tier=Tier.CONFIRM,
+)(storage.forget_memory)
+
+registry.register(
+    name="set_reminder",
+    description=(
+        "Schedule an owner Discord reminder after confirmation. Use an ISO date and time, "
+        "a relative time like 'in 20 minutes', or a local time like 'tomorrow at 8 am'."
+    ),
+    input_schema=object_schema(required=("text", "when"), text="string", when="string"),
+    tier=Tier.CONFIRM, prepare=reminders.prepare_reminder,
+)(reminders.set_reminder)
+
+registry.register(
+    name="list_reminders", description="List pending reminders, local times, and numeric IDs.",
+    input_schema=object_schema(), tier=Tier.AUTO,
+)(reminders.list_reminders)
+
+registry.register(
+    name="cancel_reminder", description="Cancel a pending reminder by ID after confirmation.",
+    input_schema=object_schema(required=("reminder_id",), reminder_id="integer"), tier=Tier.CONFIRM,
+)(storage.cancel_reminder)
 
 
 def blocked_action():

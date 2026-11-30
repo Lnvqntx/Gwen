@@ -22,19 +22,20 @@ class Tool:
     function: Callable[..., str]
     tier: Tier
     confirmation_note: str
+    prepare: Callable | None
 
 
 class ToolRegistry:
     def __init__(self):
         self._tools: dict[str, Tool] = {}
 
-    def register(self, *, name, description, input_schema, tier, confirmation_note=""):
+    def register(self, *, name, description, input_schema, tier, confirmation_note="", prepare=None):
         tier = Tier(tier)
 
         def decorate(function):
             if name in self._tools:
                 raise ValueError(f"Duplicate tool: {name}")
-            self._tools[name] = Tool(name, description, input_schema, function, tier, confirmation_note)
+            self._tools[name] = Tool(name, description, input_schema, function, tier, confirmation_note, prepare)
             return function
 
         return decorate
@@ -55,12 +56,14 @@ class ToolRegistry:
                 outcome, content = "unknown", "Unknown tool."
             elif tool.tier == Tier.BLOCKED:
                 outcome, content = "blocked", "This tool is blocked."
-            elif tool.tier == Tier.CONFIRM and not self._approved(tool, arguments, confirm):
-                outcome, content = "declined", "User declined this tool call."
             else:
                 try:
-                    content = tool.function(**arguments)
-                    outcome = "ok"
+                    prepared, preview = (tool.prepare(**arguments) if tool.prepare else (arguments, ""))
+                    if tool.tier == Tier.CONFIRM and not self._approved(tool, arguments, confirm, preview):
+                        outcome, content = "declined", "User declined this tool call."
+                    else:
+                        content = tool.function(**prepared)
+                        outcome = "ok"
                 except ValueError as exc:
                     outcome, content = "error", str(exc)
                 except Exception:
@@ -71,12 +74,14 @@ class ToolRegistry:
         return ToolResult(call, content, is_error=outcome != "ok")
 
     @staticmethod
-    def _approved(tool, arguments, confirm):
+    def _approved(tool, arguments, confirm, preview=""):
         try:
             details = json.dumps(arguments, ensure_ascii=True)
             prompt = f"Run {tool.name!r} with {details}?"
             if tool.confirmation_note:
                 prompt += f" {tool.confirmation_note}"
+            if preview:
+                prompt += f" {preview}"
             return confirm(f"{prompt} [y/n] ").strip().lower() == "y"
         except EOFError:
             return False

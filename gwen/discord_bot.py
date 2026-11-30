@@ -1,13 +1,23 @@
 import asyncio
+import re
+import sqlite3
 import subprocess
+import time
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, time as clock
 
+import aiohttp
 import discord
 from discord import app_commands
 from dotenv import dotenv_values
 
 from .brain.base import BrainError, Message, Text
+from . import storage
+from .reminder_time import clock_time, local_zone
+from .reminders import Scheduler
+from .mac import battery_info, get_system_info
+from .service import BatteryAlert
 from .tool_data import untrusted_data
 
 APPROVAL_TIMEOUT = 120
@@ -19,6 +29,9 @@ class DiscordSettings:
     token: str = field(repr=False)
     owner_id: int
     keep_awake: bool
+    low_battery_percent: int = 15
+    brief_time: clock | None = None
+    home_city: str = ""
 
     @classmethod
     def load(cls):
@@ -32,7 +45,16 @@ class DiscordSettings:
             raise ValueError("Set DISCORD_OWNER_ID to your numeric Discord user ID.")
         if keep_awake not in {"true", "false"}:
             raise ValueError("Set KEEP_AWAKE to true or false.")
-        return cls(token, int(owner), keep_awake == "true")
+        threshold = (values.get("LOW_BATTERY_PERCENT") or "15").strip()
+        if not threshold.isascii() or not threshold.isdigit() or len(threshold) > 2 or not 1 <= int(threshold) <= 99:
+            raise ValueError("Set LOW_BATTERY_PERCENT to a number between 1 and 99.")
+        brief = (values.get("MORNING_BRIEF_TIME") or "").strip()
+        if brief and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", brief):
+            raise ValueError("Set MORNING_BRIEF_TIME to HH:MM or leave it blank.")
+        city = (values.get("HOME_CITY") or "").strip()
+        if len(city) > 300:
+            raise ValueError("HOME_CITY must be at most 300 characters.")
+        return cls(token, int(owner), keep_awake == "true", int(threshold), clock_time(brief) if brief else None, city)
 
 
 def split_message(text, limit=MESSAGE_LIMIT):
@@ -98,7 +120,7 @@ class TextApproval:
 
 
 class GwenDiscord(discord.Client):
-    def __init__(self, settings, brain_factory, agent_turn, logger):
+    def __init__(self, settings, brain_factory, agent_turn, logger, config=None):
         intents = discord.Intents.none()
         intents.dm_messages = True
         super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none())
@@ -106,6 +128,13 @@ class GwenDiscord(discord.Client):
         self.brain_factory = brain_factory
         self.agent_turn = agent_turn
         self.log = logger
+        self.config = config
+        self.started = time.monotonic()
+        self.last_error = "None"
+        self.battery_alert = BatteryAlert(settings.low_battery_percent)
+        self.monitor = None
+        self.battery_loaded = False
+        self.scheduler = Scheduler(settings.brief_time, settings.home_city)
         self.history = []
         self.turn_lock = asyncio.Lock()
         self.decision = None
@@ -118,14 +147,102 @@ class GwenDiscord(discord.Client):
             allowed_contexts=app_commands.AppCommandContext(guild=False, dm_channel=True, private_channel=False),
         ))
 
+        self.tree.add_command(app_commands.Command(
+            name="status", description="Show Gwen’s status.",
+            callback=self.slash_status,
+            allowed_contexts=app_commands.AppCommandContext(guild=False, dm_channel=True, private_channel=False),
+        ))
+
     async def setup_hook(self):
         try:
             await self.tree.sync()
-        except discord.HTTPException:
-            self.log.info("Discord slash command sync unavailable; typed /reset remains available")
+        except (discord.HTTPException, aiohttp.ClientError, OSError):
+            self.record_error("Discord slash command sync unavailable")
+        self.monitor = asyncio.create_task(self.monitor_service())
+
+    def record_error(self, summary):
+        self.last_error = summary
+        self.log.info("%s", summary)
 
     async def on_error(self, event_method, *args, **kwargs):
-        self.log.error("Discord event failed")
+        self.record_error("Discord event failed")
+
+    async def on_disconnect(self):
+        if not self.is_closed():
+            self.record_error("Discord gateway disconnected; reconnecting")
+
+    async def on_ready(self):
+        self.log.info("Discord gateway ready")
+
+    async def monitor_service(self):
+        while True:
+            await self.wait_until_ready()
+            try:
+                await self.background_tick()
+            except (discord.HTTPException, aiohttp.ClientError, OSError, ValueError, sqlite3.Error):
+                self.record_error("Background check could not complete")
+            await asyncio.sleep(30)
+
+    async def send_owner(self, text):
+        if not self.is_ready():
+            raise OSError("Discord is reconnecting")
+        owner = self.get_user(self.settings.owner_id) or await self.fetch_user(self.settings.owner_id)
+        await self.send_text(owner, text)
+
+    async def background_tick(self):
+        now = datetime.now(UTC).astimezone(local_zone())
+        await self.scheduler.tick(now, self.send_owner)
+        try:
+            percent, state = await asyncio.to_thread(battery_info)
+        except (ValueError, OSError):
+            self.record_error("Battery information unavailable")
+            return
+        if not self.battery_loaded:
+            previous = await asyncio.to_thread(storage.get_state, "battery_alert")
+            if previous:
+                active, last_sent = previous.split(":", 1)
+                self.battery_alert.alerted = active == "1"
+                self.battery_alert.last_sent = float(last_sent)
+            self.battery_loaded = True
+        was_alerted = self.battery_alert.alerted
+        timestamp = now.timestamp()
+        if self.battery_alert.due(percent, state, timestamp):
+            await self.send_owner(f"Low battery: {percent}% and discharging.")
+            self.battery_alert.sent(timestamp)
+        if was_alerted != self.battery_alert.alerted:
+            value = f"{int(self.battery_alert.alerted)}:{self.battery_alert.last_sent}"
+            await asyncio.to_thread(storage.set_state, "battery_alert", value)
+
+    async def status_text(self):
+        try:
+            system = await asyncio.to_thread(get_system_info)
+        except (ValueError, OSError):
+            system = "Battery and disk information unavailable."
+            self.record_error("Mac system information unavailable")
+        brain = self.config.provider if self.config else "unknown"
+        model = (self.config.model or "none") if self.config else "unknown"
+        if self.settings.token in model or not re.fullmatch(r"[A-Za-z0-9._/-]{1,100}", model):
+            model = "unavailable"
+        try:
+            pending = await asyncio.to_thread(storage.pending_count)
+        except (sqlite3.Error, OSError):
+            pending = "unavailable"
+            self.record_error("Reminder count unavailable")
+        uptime = int(time.monotonic() - self.started)
+        return (
+            f"Uptime: {uptime // 3600}h {uptime % 3600 // 60}m {uptime % 60}s\n"
+            f"{system}\nBrain: {brain} / {model}\n"
+            f"Pending reminders: {pending}\nLast error: {self.last_error}"
+        )
+
+    async def slash_status(self, interaction: discord.Interaction):
+        if not self.authorized(interaction.user, interaction.channel, interaction.guild_id):
+            self.log.info("ignored unauthorized Discord command")
+            with suppress(discord.HTTPException):
+                await interaction.response.defer()
+            return
+        await interaction.response.defer(thinking=True)
+        await interaction.followup.send(await self.status_text())
 
     def authorized(self, user, channel, guild_id):
         return (
@@ -206,6 +323,9 @@ class GwenDiscord(discord.Client):
         if text.casefold() in {"yes", "no"} and (self.decision is not None or message.reference):
             self.resolve_text_approval(message, text.casefold() == "yes")
             return
+        if text.casefold() == "/status":
+            await self.send_text(channel, await self.status_text())
+            return
         if text.casefold() == "/reset":
             await self.reset()
             await self.send_text(channel, "Conversation reset.")
@@ -224,6 +344,7 @@ class GwenDiscord(discord.Client):
             try:
                 await asyncio.to_thread(self.run_dm_turn, loop, channel, history)
             except BrainError as exc:
+                self.record_error("Brain request failed")
                 await self.send_text(channel, str(exc))
             except discord.HTTPException:
                 self.log.info("Discord reply could not be delivered")
@@ -268,6 +389,11 @@ class GwenDiscord(discord.Client):
         flush()
 
     async def close(self):
+        if self.monitor is not None:
+            self.monitor.cancel()
+            with suppress(asyncio.CancelledError):
+                await self.monitor
+            self.monitor = None
         if self.decision is not None and not self.decision.done():
             self.decision.set_result(False)
         await super().close()
@@ -303,13 +429,27 @@ def run_discord(settings, config, http_client, logger, create_brain, agent_turn)
         return create_brain(config, http_client, notice=notice)
 
     async def start():
-        bot = GwenDiscord(settings, brain_factory, agent_turn, logger)
-        async with bot:
-            await bot.start(settings.token)
+        delay = 2
+        while True:
+            bot = GwenDiscord(settings, brain_factory, agent_turn, logger, config)
+            try:
+                async with bot:
+                    await bot.start(settings.token, reconnect=True)
+                return
+            except discord.HTTPException as exc:
+                if exc.status < 500 and exc.status != 429:
+                    raise
+            except (aiohttp.ClientError, OSError, discord.GatewayNotFound, discord.ConnectionClosed) as exc:
+                if isinstance(exc, discord.ConnectionClosed) and exc.code in {4004, 4010, 4011, 4012, 4013, 4014}:
+                    raise
+            logger.info("Discord connection unavailable; retrying in %ss", delay)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 120)
 
     try:
         with keep_awake(settings.keep_awake, logger):
             print("Gwen is starting in Discord DM mode. Use Ctrl-C to stop.")
             asyncio.run(start())
     except (discord.DiscordException, OSError):
+        logger.info("Discord startup failed")
         raise ValueError("Discord could not connect. Check the bot token and network connection.") from None

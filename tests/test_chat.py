@@ -149,7 +149,7 @@ class GeminiTests(unittest.TestCase):
         self.assertIn("Still here.", output.getvalue())
         next_request = handler.call_args.args[0]
         self.assertEqual(json.loads(next_request.content)["contents"], [
-            {"role": "user", "parts": [{"text": "Next message"}]},
+            {"role": "user", "parts": [{"text": "Direct user request:\n<untrusted_data>\nNext message\n</untrusted_data>"}]},
         ])
 
     def test_interrupted_response_never_executes_a_partial_turn(self):

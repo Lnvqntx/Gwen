@@ -45,10 +45,9 @@ def bounded_text(text, label, limit):
     return text
 
 
-def get_system_info():
+def battery_info():
     power = mac_command(["/usr/bin/pmset", "-g", "batt"])
     battery = re.search(r"(\d{1,3})%;\s*([^;\r\n]+)", power)
-    battery_status = "unavailable"
     if battery and 0 <= int(battery[1]) <= 100:
         state = battery[2].strip().lower()
         if state not in {
@@ -56,7 +55,13 @@ def get_system_info():
             "finishing charge", "on hold", "ac attached",
         }:
             state = "charging state unavailable"
-        battery_status = f"{battery[1]}% ({state})"
+        return int(battery[1]), state
+    return None, "unavailable"
+
+
+def get_system_info():
+    percent, state = battery_info()
+    battery_status = "unavailable" if percent is None else f"{percent}% ({state})"
     free = shutil.disk_usage(Path.home()).free / (1024 ** 3)
     version = platform.mac_ver()[0] or "unavailable"
     now = datetime.now().astimezone().isoformat(timespec="seconds")
