@@ -13,7 +13,7 @@ from discord import app_commands
 from dotenv import dotenv_values
 
 from .brain.base import BrainError, Message, Text
-from . import storage
+from . import phone, storage
 from .reminder_time import clock_time, local_zone
 from .reminders import Scheduler
 from .mac import battery_info, get_system_info
@@ -228,10 +228,11 @@ class GwenDiscord(discord.Client):
         except (sqlite3.Error, OSError):
             pending = "unavailable"
             self.record_error("Reminder count unavailable")
+        android = await asyncio.to_thread(phone.status)
         uptime = int(time.monotonic() - self.started)
         return (
             f"Uptime: {uptime // 3600}h {uptime % 3600 // 60}m {uptime % 60}s\n"
-            f"{system}\nBrain: {brain} / {model}\n"
+            f"{system}\nAndroid: {android}\nBrain: {brain} / {model}\n"
             f"Pending reminders: {pending}\nLast error: {self.last_error}"
         )
 

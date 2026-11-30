@@ -3,7 +3,7 @@ import stat
 from datetime import datetime
 from pathlib import Path
 
-from . import files, mac, reminders, search, storage
+from . import files, mac, phone, reminders, search, storage
 from .registry import Tier, ToolRegistry
 from .tool_data import untrusted_data
 
@@ -187,11 +187,48 @@ registry.register(
 )(storage.cancel_reminder)
 
 
+for function, description, schema, tier, note in (
+    (phone.phone_status, "Check Android connection, model, version, and battery.",
+     object_schema(), Tier.AUTO, ""),
+    (phone.list_phone_apps, "List installed third-party Android packages.",
+     object_schema(), Tier.AUTO, ""),
+    (phone.phone_connect, "Connect to an already paired private IPv4 Android debugging endpoint.",
+     object_schema(required=("address",), address="string"), Tier.CONFIRM, ""),
+    (phone.phone_open_app, "Open an allowlisted Android app by friendly name or package.",
+     object_schema(required=("app",), app="string"), Tier.CONFIRM, ""),
+    (phone.phone_open_url, "Open an HTTP or HTTPS URL on Android.",
+     object_schema(required=("url",), url="string"), Tier.CONFIRM, ""),
+    (phone.phone_media, "Send play/pause, next, previous, volume up, or volume down.",
+     object_schema(required=("action",), action="string"), Tier.CONFIRM, ""),
+    (phone.phone_screenshot, "Save a screenshot in GwenWorkspace/phone.",
+     object_schema(), Tier.CONFIRM, "This captures what is currently on the phone screen."),
+    (phone.phone_push_file, "Copy a workspace file to Android Download/Gwen (10 MiB max).",
+     object_schema(required=("filename",), filename="string", phone_filename="string"), Tier.CONFIRM, ""),
+    (phone.phone_pull_file, "Copy a file from Android Download/Gwen to GwenWorkspace/phone (10 MiB max).",
+     object_schema(required=("filename",), filename="string"), Tier.CONFIRM, ""),
+):
+    registry.register(
+        name=function.__name__, description=description, input_schema=schema,
+        tier=tier, confirmation_note=note,
+    )(function)
+
+
 def blocked_action():
     raise ValueError("This tool is blocked.")
 
 
 for name, description in (
+    ("phone_shell", "Arbitrary ADB commands are blocked."),
+    ("phone_install_app", "Installing Android apps is blocked."),
+    ("phone_uninstall_app", "Uninstalling Android apps is blocked."),
+    ("phone_tap", "Android taps are blocked."),
+    ("phone_swipe", "Android swipes are blocked."),
+    ("phone_input_text", "Android text input is blocked."),
+    ("phone_unlock", "Unlocking Android is blocked."),
+    ("phone_sms", "Sending SMS is blocked."),
+    ("phone_call", "Placing calls is blocked."),
+    ("phone_tcpip", "ADB tcpip mode is blocked."),
+    ("phone_factory_reset", "Factory reset is blocked."),
     ("run_shell", "Running arbitrary shell commands is blocked."),
     ("delete_file", "Deleting user files is blocked."),
     ("send_message", "Sending messages to other people or services is blocked."),
