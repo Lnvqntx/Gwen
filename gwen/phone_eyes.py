@@ -50,7 +50,7 @@ def phone_describe_screen(keep=False):
     def capture(path):
         if scope:
             current = read_snapshot(phone, serial, foreground_guard.package, guard, publish=False)
-            if current.elements:
+            if next(current.root.iter("node"), None) is not None:
                 raise ValueError("Task vision is only allowed when the UI tree is empty.")
             guard()
         data = phone.run(["exec-out", "screencap", "-p"], serial=serial)

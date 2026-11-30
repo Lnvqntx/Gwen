@@ -180,3 +180,41 @@ class DiscordUtilitiesTests(unittest.TestCase):
                 process.terminate.assert_not_called()
             process.terminate.assert_called_once()
             process.wait.assert_called_once_with(timeout=5)
+
+
+class PhoneControlTests(unittest.IsolatedAsyncioTestCase):
+    async def test_owner_only_stop_panic_resume(self):
+        import tempfile
+        from pathlib import Path
+        from gwen import phone_safety, task_sessions
+
+        bot = GwenDiscord(
+            DiscordSettings("secret-test-token", OWNER.id, False),
+            Mock(), run_turn, logging.getLogger("tests.discord"),
+        )
+        channel = Channel()
+        with tempfile.TemporaryDirectory() as directory, patch("pathlib.Path.home", return_value=Path(directory)):
+            self.addCleanup(phone_safety.local_panic.clear)
+            bot.tasks.active = task_sessions.Task(task_sessions.TaskSpec("test", ("com.discord",), 2))
+            stranger = interaction(channel, STRANGER)
+            stranger.response.send_message = AsyncMock()
+            await bot.slash_panic(stranger)
+            stranger.response.send_message.assert_not_awaited()
+            self.assertFalse(phone_safety.is_panicked())
+            self.assertFalse(bot.tasks.active.stopped.is_set())
+            await bot.on_message(event(channel, "/stop"))
+            self.assertTrue(bot.tasks.active.stopped.is_set())
+            self.assertFalse(phone_safety.is_panicked())
+
+            bot.tasks.active = task_sessions.Task(task_sessions.TaskSpec("test", ("com.discord",), 2))
+            bot.decision = asyncio.get_running_loop().create_future()
+            bot.phone_approval = True
+            owner = interaction(channel, OWNER)
+            owner.response.send_message = AsyncMock()
+            await bot.slash_panic(owner)
+            self.assertFalse(await bot.decision)
+            self.assertTrue(phone_safety.is_panicked())
+            self.assertTrue(bot.tasks.active.stopped.is_set())
+            await bot.slash_resume(owner)
+            self.assertFalse(phone_safety.is_panicked())
+            self.assertTrue(bot.tasks.active.stopped.is_set())

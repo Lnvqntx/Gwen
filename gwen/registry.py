@@ -23,19 +23,20 @@ class Tool:
     tier: Tier
     confirmation_note: str
     prepare: Callable | None
+    audit: Callable | None
 
 
 class ToolRegistry:
     def __init__(self):
         self._tools: dict[str, Tool] = {}
 
-    def register(self, *, name, description, input_schema, tier, confirmation_note="", prepare=None):
+    def register(self, *, name, description, input_schema, tier, confirmation_note="", prepare=None, audit=None):
         tier = Tier(tier)
 
         def decorate(function):
             if name in self._tools:
                 raise ValueError(f"Duplicate tool: {name}")
-            self._tools[name] = Tool(name, description, input_schema, function, tier, confirmation_note, prepare)
+            self._tools[name] = Tool(name, description, input_schema, function, tier, confirmation_note, prepare, audit)
             return function
 
         return decorate
@@ -51,7 +52,9 @@ class ToolRegistry:
         call_id, name, arguments = call.id, call.name, call.arguments
         tool = self._tools.get(name)
         outcome = "interrupted"
-        logger.info("requested id=%r tool=%r tier=%s", call_id, name, tool.tier if tool else "-")
+        prepared = None
+        log_id = "<omitted>" if tool and tool.audit else call_id
+        logger.info("requested id=%r tool=%r tier=%s", log_id, name, tool.tier if tool else "-")
         try:
             if tool is None:
                 outcome, content = "unknown", "Unknown tool."
@@ -74,7 +77,12 @@ class ToolRegistry:
                 except Exception:
                     outcome, content = "error", "Tool execution failed."
         finally:
-            logger.info("finished id=%r tool=%r outcome=%s", call_id, name, outcome)
+            if tool and tool.audit:
+                try:
+                    tool.audit(name, arguments, prepared, outcome)
+                except OSError:
+                    logger.info("Phone action audit unavailable")
+            logger.info("finished id=%r tool=%r outcome=%s", log_id, name, outcome)
 
         return ToolResult(call, content, is_error=outcome != "ok")
 

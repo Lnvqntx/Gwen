@@ -94,3 +94,21 @@ class TasksTests(unittest.TestCase):
         self.assertFalse(registry.execute(call, self.logger, confirm, auto_approve=task_sessions.can_delegate).is_error)
         self.assertEqual(confirm.call_count, 1)
         handler.assert_called_once()
+
+    def test_stop_invalidates_a_task_approval_before_launch(self):
+        generation = self.manager.generation
+        self.manager.stop()
+        with self.assertRaisesRegex(ValueError, "owner stopped"):
+            self.manager.run(self.spec, Mock(), Mock(), self.logger, Mock(), Mock(),
+                             generation=generation)
+
+    def test_redacted_nonempty_ui_does_not_offer_vision(self):
+        from gwen.tools import registry
+
+        private = snapshot(field='<node password="true" />')
+        brain = Mock()
+        brain.generate.return_value = Message("assistant", ())
+        with patch("gwen.hands.observe", return_value=(Mock(), private)):
+            self.manager.run(self.spec, brain, registry, self.logger, Mock(), Mock())
+        schemas = brain.generate.call_args.args[1]
+        self.assertNotIn("phone_describe_screen", {tool.name for tool in schemas})

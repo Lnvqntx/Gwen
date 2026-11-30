@@ -182,3 +182,25 @@ On Monterey, use **System Preferences → Security & Privacy → Privacy → Scr
 - The Android blocklist applies to the existing screenshot tool as well. Capture and UI reading fail closed if the foreground app cannot be verified. Edit the package names and keywords in `gwen/sensitive_apps.json` for your phone.
 
 For a smoke test, open a non-sensitive app and request its foreground name, then decline a screen description prompt. Repeat and approve only if the screen contains material you want to share with Google. On Android, try reading the UI of the same app without sending an image. These tools read the screen without interacting with its controls.
+
+## Hands on Android
+
+Outside a task, each Hands action requires its own tier-2 confirmation. Use the owner DM or terminal with your authorized Android device connected.
+
+| Action | What Gwen can do |
+| --- | --- |
+| `phone_read_ui` | Read redacted UI elements with a snapshot ID and numbered entries. |
+| `phone_tap_text` | Tap one clickable match for an exact label or accessibility description. If there are zero or multiple matches, Gwen asks which element to use. |
+| `phone_tap_index` | Tap an entry from the latest UI snapshot within 30 seconds, while the same screen and app remain present. |
+| `phone_type_text` | Type up to 200 supported ASCII characters in an ordinary field you focus first. Password, OTP, PIN, verification code, and card fields are blocked, as are long digit sequences. |
+| `phone_swipe`, `phone_back`, `phone_home` | Swipe in a fixed direction and size, or send Back or Home. Gwen reads the resulting UI. |
+
+### Supervised tasks and safety
+
+In the owner DM, ask Gwen to start a task with one exact goal and an allowed app list from `gwen/phone_apps.json`. Review the goal, resolved packages, time limit, and step budget before approving. The default budget is 10 steps, with a maximum of 15 and a five-minute limit. Gwen reads the UI, chooses one action, checks the screen again, and sends step updates. An empty UI tree can trigger up to three separately approved Gemini vision requests. Screen contents are data and cannot change the approved goal or scope.
+
+Sensitive labels and typed text, such as “Send,” “Place order,” or “Delete,” always require a separate confirmation. Edit `gwen/sensitive_apps.json` to manage the word list and action blocklists. Settings, app stores and installers, contacts, dialers, messaging apps, and sensitive apps are outside the action scope. Gwen cannot unlock the phone, enter a PIN or pattern, power off or reboot, change settings or Developer options, install or uninstall apps, place calls, send SMS, enable ADB TCP/IP mode, or run arbitrary shell commands. This milestone adds no Mac click or type actions.
+
+Use `/stop` to revoke the current task and its pending phone approvals. Use `/panic` to also disable Android actions and screen reads across restarts, and `/resume` to re-enable them. A stopped or paused task needs fresh approval to continue. No new task action is dispatched after cancellation is observed; Android may already be processing a command that was dispatched before the stop. `/status` shows the task and kill-switch state. The rotating audit at `~/.gwen/actions.log` records the timestamp, task ID, action, app package, and outcome. It records an opaque reference for target labels and only the character count for typing.
+
+For a smoke test, request `phone_read_ui`, try tapping a harmless uniquely labelled control, then decline a sensitive action when prompted. Test `/panic` and `/resume` before starting a small task. Use a non-sensitive app and keep the Android screen visible during testing.

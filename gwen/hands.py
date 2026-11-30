@@ -4,24 +4,23 @@ import shlex
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass
-from threading import Event
 
 from . import phone_eyes
 from .phone import Phone
+from .phone_safety import check_enabled
 from .screen_privacy import blocklist, check_android
 from .tool_data import untrusted_data
 
-PANIC = Event()
 task_guard = ContextVar("task_guard", default=None)
 step_snapshot = ContextVar("step_snapshot", default=None)
+step_applied = ContextVar("step_applied", default=None)
 TYPING = re.compile(r"[A-Za-z0-9 .,_!?\-:@+'/()]{1,200}")
 PRIVATE_FIELD = re.compile(r"otp|pin|cvv|cvc|card|password|passcode|verification.?code", re.I)
 SNAPSHOT_TTL = 30
 
 
 def permits_actions(package=None):
-    if PANIC.is_set():
-        raise ValueError("Phone actions are disabled. Use /resume to re-enable them.")
+    check_enabled()
     guard = task_guard.get()
     if guard:
         guard(package)
@@ -161,7 +160,7 @@ def prepare(action, **arguments):
     focused = [
         node.get(key, "") for node in snapshot.root.iter("node")
         if node.get("focused") == "true" and node.get("clickable") == "true"
-        and node.get("class", "").endswith("Button")
+        and node.get("password") != "true"
         for key in ("text", "content-desc")
     ]
     label, typed_length = action, 0
@@ -188,6 +187,14 @@ def prepare(action, **arguments):
         if set(arguments) != {"direction", "amount"}:
             raise ValueError("Specify direction and amount.")
         args = swipe_args(phone, snapshot.serial, **arguments)
+        x, y = map(int, args[1:3])
+        for node in snapshot.elements:
+            left, top, right, bottom = map(int, phone_eyes.BOUNDS.fullmatch(node["bounds"]).groups())
+            if node["package"] == snapshot.package and left <= x < right and top <= y < bottom:
+                if sensitive(node["text"], node["content-desc"]):
+                    target = {key: node[key] for key in ("text", "content-desc", "bounds")}
+                    values.extend((node["text"], node["content-desc"]))
+                    break
     else:
         if arguments or action not in ("home", "back"):
             raise ValueError("Unsupported phone action.")
@@ -213,6 +220,9 @@ def perform(plan):
     guard()
     permits_actions(before.package)
     plan.phone.run(["shell", "input", *plan.args], serial=before.serial)
+    applied = step_applied.get()
+    if applied is not None:
+        applied.set()
     time.sleep(0.4)
     _, after = observe()
     if task_guard.get() is not None:

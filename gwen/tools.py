@@ -1,11 +1,11 @@
 import os
 import stat
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
-from functools import partial
-
-from . import hands, files, mac, mac_eyes, phone, phone_eyes, reminders, search, storage, task_sessions, transfers, vision
+from . import files, hands, mac, mac_eyes, phone, phone_eyes, reminders, search, storage, task_sessions, transfers, vision
+from .action_audit import record_action
 from .registry import Tier, ToolRegistry
 from .tool_data import untrusted_data
 
@@ -255,7 +255,7 @@ for action, description, schema in (
     ("home", "Send Android Home.", object_schema()),
 ):
     registry.register(name=f"phone_{action}", description=description, input_schema=schema,
-                      tier=Tier.CONFIRM, prepare=partial(hands.prepare, action))(hands.perform)
+                      tier=Tier.CONFIRM, prepare=partial(hands.prepare, action), audit=record_action)(hands.perform)
 
 
 registry.register(

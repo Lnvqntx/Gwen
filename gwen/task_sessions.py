@@ -100,17 +100,21 @@ class TaskManager:
     def __init__(self):
         self.lock = Lock()
         self.active = None
+        self.generation = 0
 
     def stop(self):
         with self.lock:
+            self.generation += 1
             if self.active is None:
                 return False
             self.active.stopped.set()
             return True
 
-    def run(self, spec, brain, registry, logger, confirm, send):
+    def run(self, spec, brain, registry, logger, confirm, send, *, generation=None):
         task = Task(spec)
         with self.lock:
+            if generation is not None and generation != self.generation:
+                raise ValueError("The owner stopped this task request.")
             if self.active is not None:
                 raise ValueError("A phone task is already active.")
             hands.permits_actions()
@@ -133,7 +137,7 @@ class TaskManager:
                     reason = "Stopped because the same screen repeated three times."
                     break
                 permitted = set(ACTIONS)
-                if not snapshot.elements and visions < 3:
+                if next(snapshot.root.iter("node"), None) is None and visions < 3:
                     permitted.add("phone_describe_screen")
                 schemas = [tool for tool in registry.definitions() if tool.name in permitted]
                 history[-1] = Message("user", (*history[-1].parts, Text(snapshot.display())))
@@ -152,6 +156,8 @@ class TaskManager:
                         reason = "Stopped because a task vision request attempted to keep an image."
                         break
                     visions += 1
+                dispatched = Event()
+                applied = hands.step_applied.set(dispatched)
                 token = hands.step_snapshot.set(snapshot)
                 scope = phone_eyes.vision_scope.set((snapshot.serial, snapshot.package, task.check))
                 try:
@@ -159,7 +165,11 @@ class TaskManager:
                 finally:
                     phone_eyes.vision_scope.reset(scope)
                     hands.step_snapshot.reset(token)
+                    hands.step_applied.reset(applied)
                 if outcome.is_error:
+                    if dispatched.is_set():
+                        steps += 1
+                        send(f"Step {steps}/{spec.max_steps}: {step_caption(call.name, call.arguments)}; verification stopped.")
                     reason = outcome.content if not outcome.content.startswith("No unique") else "Tap was ambiguous; choose a target before starting another task."
                     break
                 history.extend((result, Message("user", (outcome,))))
