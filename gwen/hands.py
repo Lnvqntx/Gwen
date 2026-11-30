@@ -13,6 +13,7 @@ from .tool_data import untrusted_data
 
 PANIC = Event()
 task_guard = ContextVar("task_guard", default=None)
+step_snapshot = ContextVar("step_snapshot", default=None)
 TYPING = re.compile(r"[A-Za-z0-9 .,_!?\-:@+'/()]{1,200}")
 PRIVATE_FIELD = re.compile(r"otp|pin|cvv|cvc|card|password|passcode|verification.?code", re.I)
 SNAPSHOT_TTL = 30
@@ -39,6 +40,12 @@ def sensitive(*values):
 
 
 def editable_field(root, package):
+    expected_snapshot = step_snapshot.get()
+    if expected_snapshot is not None and (
+        snapshot.serial, snapshot.package, snapshot.digest
+    ) != (expected_snapshot.serial, expected_snapshot.package, expected_snapshot.digest):
+        raise ValueError("The screen changed after the task observed it.")
+    target = None
     focused = [node for node in root.iter("node") if node.get("focused") == "true"]
     if len(focused) != 1:
         raise ValueError("Focus a single ordinary text field yourself before typing.")
@@ -166,6 +173,7 @@ def prepare(action, **arguments):
         element, args = select_element(snapshot, previous=previous, **arguments)
         label = element["text"] or element["content-desc"] or "unlabelled element"
         values.extend((element["text"], element["content-desc"]))
+        target = {key: element[key] for key in ("text", "content-desc", "bounds")}
     elif action == "type_text":
         text = arguments.get("text")
         if set(arguments) != {"text"} or not isinstance(text, str) or not TYPING.fullmatch(text):
@@ -188,6 +196,8 @@ def prepare(action, **arguments):
     preview = f"App: {snapshot.package}. Target: {json.dumps(label, ensure_ascii=True)}."
     if needs_approval:
         preview += " This sensitive action requires individual approval."
+        if target:
+            preview += " Exact element: " + json.dumps(target, ensure_ascii=True) + "."
         if focused:
             preview += " Focused button: " + json.dumps(focused, ensure_ascii=True) + "."
     return {"plan": Plan(phone, snapshot, action, args, label, needs_approval, typed_length,
@@ -205,4 +215,6 @@ def perform(plan):
     plan.phone.run(["shell", "input", *plan.args], serial=before.serial)
     time.sleep(0.4)
     _, after = observe()
+    if task_guard.get() is not None:
+        return "Phone action completed and the new UI was read."
     return f"Phone action completed. Current UI:\n{after.display()}"

@@ -47,7 +47,7 @@ class ToolRegistry:
             if tool.tier != Tier.BLOCKED
         ]
 
-    def execute(self, call: ToolCall, logger: logging.Logger, confirm=input):
+    def execute(self, call: ToolCall, logger: logging.Logger, confirm=input, *, auto_approve=None):
         call_id, name, arguments = call.id, call.name, call.arguments
         tool = self._tools.get(name)
         outcome = "interrupted"
@@ -60,7 +60,11 @@ class ToolRegistry:
             else:
                 try:
                     prepared, preview = (tool.prepare(**arguments) if tool.prepare else (arguments, ""))
-                    if tool.tier == Tier.CONFIRM and not self._approved(tool, arguments, confirm, preview):
+                    delegated = auto_approve is not None and auto_approve(name, prepared)
+                    if (
+                        tool.tier == Tier.CONFIRM and not delegated
+                        and not self._approved(tool, arguments, confirm, preview)
+                    ):
                         outcome, content = "declined", "User declined this tool call."
                     else:
                         content = tool.function(**prepared)

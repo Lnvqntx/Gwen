@@ -5,7 +5,7 @@ from pathlib import Path
 
 from functools import partial
 
-from . import hands, files, mac, mac_eyes, phone, phone_eyes, reminders, search, storage, transfers, vision
+from . import hands, files, mac, mac_eyes, phone, phone_eyes, reminders, search, storage, task_sessions, transfers, vision
 from .registry import Tier, ToolRegistry
 from .tool_data import untrusted_data
 
@@ -256,6 +256,22 @@ for action, description, schema in (
 ):
     registry.register(name=f"phone_{action}", description=description, input_schema=schema,
                       tier=Tier.CONFIRM, prepare=partial(hands.prepare, action))(hands.perform)
+
+
+registry.register(
+    name="start_task", description="Request an owner-approved phone task with a fixed goal, apps, and step budget.",
+    input_schema={
+        "type": "object",
+        "properties": {
+            "goal": {"type": "string"},
+            "allowed_apps": {"type": "array", "items": {"type": "string"}},
+            "max_steps": {"type": "integer", "minimum": 1, "maximum": 15},
+        },
+        "required": ["goal", "allowed_apps"],
+        "additionalProperties": False,
+    },
+    tier=Tier.CONFIRM, prepare=task_sessions.prepare_task,
+)(task_sessions.start_task)
 
 
 def blocked_action():

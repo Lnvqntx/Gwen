@@ -1,6 +1,7 @@
 import hashlib
 import json
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass
 from uuid import uuid4
 import re
@@ -11,6 +12,8 @@ from . import vision
 from .phone import PNG, Phone, screen_source
 from .tool_data import untrusted_data
 from .workspace import MAX_TRANSFER_BYTES
+
+vision_scope = ContextVar("vision_scope", default=None)
 
 MAX_XML_BYTES = 512 * 1024
 MAX_ELEMENTS = 40
@@ -32,10 +35,24 @@ def phone_foreground_app():
 
 def phone_describe_screen(keep=False):
     vision.verify_keep(keep)
-    phone, serial, guard = screen_source()
+    phone, serial, foreground_guard = screen_source()
+    scope = vision_scope.get()
+    if scope and (serial, foreground_guard.package) != scope[:2]:
+        raise ValueError("The Android foreground app changed before task vision.")
+
+    def guard():
+        if scope:
+            scope[2](foreground_guard.package)
+        foreground_guard()
+
     settings = vision.vision_settings()
 
     def capture(path):
+        if scope:
+            current = read_snapshot(phone, serial, foreground_guard.package, guard, publish=False)
+            if current.elements:
+                raise ValueError("Task vision is only allowed when the UI tree is empty.")
+            guard()
         data = phone.run(["exec-out", "screencap", "-p"], serial=serial)
         if len(data) > MAX_TRANSFER_BYTES or not data.startswith(PNG):
             raise ValueError("Android returned an invalid or oversized screenshot.")

@@ -20,6 +20,8 @@ from .reminder_time import clock_time, local_zone
 from .reminders import Scheduler
 from .mac import battery_info, get_system_info
 from .service import BatteryAlert
+from .task_sessions import TaskManager, task_launcher
+from .tools import registry
 from .tool_data import untrusted_data
 from .transfers import discord_upload, download_attachment, save_attachment
 
@@ -132,6 +134,7 @@ class GwenDiscord(discord.Client):
         self.agent_turn = agent_turn
         self.log = logger
         self.config = config
+        self.tasks = TaskManager()
         self.started = time.monotonic()
         self.last_error = "None"
         self.battery_alert = BatteryAlert(settings.low_battery_percent)
@@ -416,11 +419,15 @@ class GwenDiscord(discord.Client):
             deliver(self.send_text(channel, text))
 
         handler = discord_upload.set(lambda filename, data: deliver(self.upload_file(channel, filename, data)))
+        launcher = task_launcher.set(
+            lambda spec: self.tasks.run(spec, self.brain_factory(notice), registry, self.log, confirm, notice)
+        )
         try:
             brain = self.brain_factory(notice)
             self.agent_turn(brain, history, self.log, on_text=parts.append, confirm=confirm)
             flush()
         finally:
+            task_launcher.reset(launcher)
             discord_upload.reset(handler)
 
     async def close(self):
