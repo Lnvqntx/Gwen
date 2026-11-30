@@ -204,7 +204,7 @@ class ToolTierTests(unittest.TestCase):
     def test_tool_tiers(self):
         expected = {
             Tier.AUTO: {"get_time", "read_text_file", "get_system_info", "list_directory", "web_search", "speak", "list_voices", "get_weather", "wikipedia_search", "list_memories", "list_reminders", "phone_status", "list_phone_apps"},
-            Tier.CONFIRM: {"open_app", "open_url", "get_clipboard", "write_note", "notify", "remember_fact", "forget_memory", "set_reminder", "cancel_reminder", "phone_connect", "phone_open_app", "phone_open_url", "phone_media", "phone_screenshot", "phone_push_file", "phone_pull_file"},
+            Tier.CONFIRM: {"open_app", "open_url", "get_clipboard", "write_note", "notify", "remember_fact", "forget_memory", "set_reminder", "cancel_reminder", "phone_connect", "phone_open_app", "phone_open_url", "phone_media", "phone_screenshot", "phone_push_file", "phone_pull_file", "send_file_to_phone_chat"},
             Tier.BLOCKED: {"run_shell", "delete_file", "send_message", "phone_shell", "phone_install_app", "phone_uninstall_app", "phone_tap", "phone_swipe", "phone_input_text", "phone_unlock", "phone_sms", "phone_call", "phone_tcpip", "phone_factory_reset"},
         }
         self.assertEqual(

@@ -3,7 +3,7 @@ import stat
 from datetime import datetime
 from pathlib import Path
 
-from . import files, mac, phone, reminders, search, storage
+from . import files, mac, phone, reminders, search, storage, transfers
 from .registry import Tier, ToolRegistry
 from .tool_data import untrusted_data
 
@@ -211,6 +211,15 @@ for function, description, schema, tier, note in (
         name=function.__name__, description=description, input_schema=schema,
         tier=tier, confirmation_note=note,
     )(function)
+
+
+registry.register(
+    name="send_file_to_phone_chat",
+    description="Upload one file from GwenWorkspace to the current owner Discord DM, up to 8 MiB.",
+    input_schema=object_schema(required=("filename",), filename="string"),
+    tier=Tier.CONFIRM, prepare=transfers.prepare_upload,
+    confirmation_note="This uploads the specified file to your Discord DM.",
+)(transfers.send_file_to_phone_chat)
 
 
 def blocked_action():

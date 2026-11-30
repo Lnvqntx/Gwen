@@ -161,3 +161,9 @@ Download Google's Mac SDK Platform-Tools ZIP and unzip it into your home folder 
 | Arbitrary ADB shell, app install/removal, tap/swipe/text input, unlock, SMS/calls, ADB TCP/IP mode, factory reset | 3 | Blocked. |
 
 Edit `gwen/phone_apps.json` to change which apps Gwen may open. ADB debugging grants broad access to your Mac outside Gwen. Pair only a computer you trust, leave wireless debugging off when you do not need it, and review the exact tool arguments before approving. Gwen's screenshot tool sends only the saved path to the model.
+
+## Discord file transfer
+
+Send attachments in the owner DM to save them under `~/GwenWorkspace/inbox/`. Gwen sanitizes names, preserves existing files, and replies with the saved name and byte count. Files up to 10 MiB are accepted. Gwen does not open them, pass their contents to the model, or process a message caption in the same turn.
+
+To send a workspace file back, ask in the owner DM, for example “Send `phone/screen-…png` with `send_file_to_phone_chat`.” This tier-2 action shows the exact relative filename and requires approval before uploading. The upload limit is 8 MiB, and symlinks, hard links, hidden files, and paths outside the workspace are rejected. Only attach or upload files you want stored by Discord.

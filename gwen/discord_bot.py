@@ -1,4 +1,5 @@
 import asyncio
+import io
 import re
 import sqlite3
 import subprocess
@@ -9,6 +10,7 @@ from datetime import UTC, datetime, time as clock
 
 import aiohttp
 import discord
+import httpx
 from discord import app_commands
 from dotenv import dotenv_values
 
@@ -19,6 +21,7 @@ from .reminders import Scheduler
 from .mac import battery_info, get_system_info
 from .service import BatteryAlert
 from .tool_data import untrusted_data
+from .transfers import discord_upload, download_attachment, save_attachment
 
 APPROVAL_TIMEOUT = 120
 MESSAGE_LIMIT = 2000
@@ -290,7 +293,7 @@ class GwenDiscord(discord.Client):
             for chunk in split_message(preview, limit=MESSAGE_LIMIT - 8):
                 await channel.send(f"{fence}\n{chunk}\n{fence}")
             try:
-                button_message = await channel.send("Approve this Mac action?", view=view)
+                button_message = await channel.send("Approve this action?", view=view)
             except discord.HTTPException:
                 view.stop()
                 message = await channel.send(
@@ -316,6 +319,9 @@ class GwenDiscord(discord.Client):
     async def on_message(self, message):
         if not self.authorized(message.author, message.channel, message.guild.id if message.guild else None):
             self.log.info("ignored unauthorized Discord message")
+            return
+        if getattr(message, "attachments", ()):
+            await self.receive_attachments(message.channel, message.attachments)
             return
         text = message.content.strip()
         if not text:
@@ -352,6 +358,30 @@ class GwenDiscord(discord.Client):
             else:
                 self.history = history
 
+    async def receive_attachments(self, channel, attachments):
+        async with httpx.AsyncClient(timeout=30) as client:
+            for attachment in attachments:
+                try:
+                    data = await download_attachment(attachment, client)
+                    name = await asyncio.to_thread(save_attachment, attachment.filename, data)
+                except ValueError as exc:
+                    await self.send_text(channel, str(exc))
+                else:
+                    await self.send_text(channel, f"Saved {name} ({len(data)} bytes) to GwenWorkspace/inbox.")
+
+    async def upload_file(self, channel, filename, data):
+        # An upload is fixed to the authorized DM that requested the current turn.
+        if self.settings.token in filename or self.settings.token.encode() in data:
+            raise ValueError("The file contains the bot token and cannot be uploaded.")
+        with io.BytesIO(data) as content:
+            attachment = discord.File(content, filename=filename)
+            try:
+                await channel.send(file=attachment)
+            except discord.HTTPException:
+                raise ValueError("Discord could not upload the file.") from None
+            finally:
+                attachment.close()
+
     def resolve_text_approval(self, message, approved):
         pending = self.text_approval
         reference = message.reference
@@ -385,9 +415,13 @@ class GwenDiscord(discord.Client):
         def notice(text):
             deliver(self.send_text(channel, text))
 
-        brain = self.brain_factory(notice)
-        self.agent_turn(brain, history, self.log, on_text=parts.append, confirm=confirm)
-        flush()
+        handler = discord_upload.set(lambda filename, data: deliver(self.upload_file(channel, filename, data)))
+        try:
+            brain = self.brain_factory(notice)
+            self.agent_turn(brain, history, self.log, on_text=parts.append, confirm=confirm)
+            flush()
+        finally:
+            discord_upload.reset(handler)
 
     async def close(self):
         if self.monitor is not None:
