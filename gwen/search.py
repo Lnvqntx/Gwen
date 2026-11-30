@@ -1,5 +1,5 @@
 from html.parser import HTMLParser
-from urllib.parse import parse_qs, urljoin, urlsplit
+from urllib.parse import parse_qs, quote, urljoin, urlsplit
 
 import httpx
 
@@ -81,7 +81,7 @@ def result_url(href):
     return web_url(url)
 
 
-def web_search(query):
+def duckduckgo_search(query):
     if not isinstance(query, str) or not query.strip() or "\0" in query or len(query) > 300:
         raise ValueError("Provide a search query with 1–300 characters.")
     try:
@@ -112,3 +112,85 @@ def web_search(query):
         for result in parser.results
     ]
     return untrusted_data("\n\n".join(blocks))
+
+
+def api_json(url, params=None):
+    try:
+        response = httpx.get(
+            url, params=params, timeout=10,
+            headers={"User-Agent": "Gwen/0.1 (https://github.com/Lnvqntx/Gwen)", "Accept": "application/json"},
+        )
+        response.raise_for_status()
+        return response.json()
+    except (httpx.HTTPError, ValueError):
+        raise ValueError("The public data service is temporarily unavailable.") from None
+
+
+def query_text(query):
+    if not isinstance(query, str) or not query.strip() or "\0" in query or len(query) > 300:
+        raise ValueError("Provide 1–300 characters of search text.")
+    return query.strip()
+
+
+def wikipedia_article(query):
+    result = api_json("https://en.wikipedia.org/w/rest.php/v1/search/page",
+                      {"q": query, "limit": 1})
+    try:
+        pages = result["pages"]
+        if not pages:
+            return None
+        key = quote(pages[0]["key"], safe="")
+        summary = api_json(f"https://en.wikipedia.org/api/rest_v1/page/summary/{key}")
+        extract = summary.get("extract")
+        if not extract:
+            return None
+        return f"{summary['title']}\nhttps://en.wikipedia.org/wiki/{key}\n{extract[:2500]}"
+    except (KeyError, IndexError, TypeError, AttributeError):
+        raise ValueError("Wikipedia returned an unexpected response.") from None
+
+
+def wikipedia_search(query):
+    return untrusted_data(wikipedia_article(query_text(query)) or "No Wikipedia article found.")
+
+
+def web_search(query):
+    query = query_text(query)
+    try:
+        article = wikipedia_article(query)
+    except ValueError:
+        article = None
+    if article:
+        return untrusted_data(article)
+    return duckduckgo_search(query)
+
+
+def get_weather(location):
+    places = api_json("https://geocoding-api.open-meteo.com/v1/search", {
+        "name": query_text(location), "count": 1, "language": "en", "format": "json",
+    })
+    try:
+        if not places.get("results"):
+            return untrusted_data("No matching location found.")
+        place = places["results"][0]
+        forecast = api_json("https://api.open-meteo.com/v1/forecast", {
+            "latitude": place["latitude"], "longitude": place["longitude"],
+            "current": "temperature_2m,relative_humidity_2m,wind_speed_10m",
+            "daily": "temperature_2m_min,temperature_2m_max,precipitation_probability_max",
+            "timezone": "auto", "forecast_days": 3,
+        })
+        current = forecast["current"]
+        daily = forecast["daily"]
+        name = ", ".join(place[key] for key in ("name", "admin1", "country") if place.get(key))
+        lines = [
+            name,
+            f"Current ({current['time']} local): {current['temperature_2m']} °C, "
+            f"{current['relative_humidity_2m']}% humidity, wind {current['wind_speed_10m']} km/h",
+        ]
+        for date, low, high, rain in zip(
+            daily["time"], daily["temperature_2m_min"], daily["temperature_2m_max"],
+            daily["precipitation_probability_max"], strict=True,
+        ):
+            lines.append(f"{date}: {low}–{high} °C, precipitation chance {rain}%")
+        return untrusted_data("\n".join(lines))
+    except (KeyError, IndexError, TypeError, AttributeError):
+        raise ValueError("Open-Meteo returned an unexpected response.") from None

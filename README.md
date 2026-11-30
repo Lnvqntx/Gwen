@@ -57,12 +57,15 @@ When Gemini throttles requests, Gwen retries up to three times with backoff. If 
 | `read_text_file` | 1 | Reads up to 16 KiB of UTF-8 text from a regular file inside your home folder. Blocks `.env`. |
 | `get_system_info` | 1 | Shows battery level and charging state, free space on the home volume, macOS version, and local time. |
 | `list_directory` | 1 | Lists up to 50 visible names inside your home folder. Defaults to home and skips hidden names, including `.env`. |
-| `web_search` | 1 | Returns up to five DuckDuckGo titles, URLs, and snippets. No API key required. |
+| `web_search` | 1 | Looks up Wikipedia first. DuckDuckGo HTML is the fallback and provides up to five results. |
+| `get_weather` | 1 | Gets current conditions and a three-day forecast from Open-Meteo. |
+| `wikipedia_search` | 1 | Finds a matching English Wikipedia article and returns its REST summary. |
+| `list_voices` | 1 | Lists voices installed on your Mac. |
 | `speak` | 1 | Reads up to 500 characters aloud using the built-in Mac voice. |
 | `open_app` | 2 | Opens a named app. Names use letters, numbers, and spaces. |
-| `open_url` | 2 | Opens an HTTP or HTTPS URL in the default browser. |
+| `open_url` | 2 | Opens an HTTP or HTTPS URL in `BROWSER_APP`, or the system default if it is missing. |
 | `get_clipboard` | 2 | Reads up to 4,000 characters of clipboard text. |
-| `write_note` | 2 | Saves up to 16 KiB to a simple `.txt` filename in `~/GwenWorkspace`. Replacing a note requires `overwrite: true` and an explicit overwrite confirmation. |
+| `write_note` | 2 | Saves up to 16 KiB to a simple `.txt` filename in `~/GwenWorkspace`. Only an explicit request to overwrite can replace a note. Replacement requires `overwrite: true` and an explicit overwrite confirmation. |
 | `notify` | 2 | Displays a local Mac notification with a title and message. |
 | `run_shell`, `delete_file`, `send_message` | 3 | Always blocked. |
 
@@ -70,12 +73,34 @@ Tier 1 runs automatically. Tier 2 shows the exact tool name and arguments and ru
 
 Directory names, file text, clipboard text, and search results go to the selected provider as marked untrusted data. Only ask Gwen to read content you are comfortable sharing with that provider. DuckDuckGo receives the search query and may temporarily throttle it or present a challenge. Google Search grounding is unavailable on the free API tier for Gwen's default model. [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.5-flash-lite)
 
+## Mac preferences
+
+Set `BROWSER_APP` in `.env` to a name such as `"Google Chrome"`. Set `GWEN_VOICE` to an installed voice name. It defaults to Serena, and Gwen reports when it speaks using the system default instead. Edit `gwen/pronunciations.json` to add case-sensitive pronunciations. Substitutions apply only to speech.
+
+Open-Meteo and Wikipedia require no API keys for these public lookups. Searches and weather queries are sent to the corresponding public service.
+
+## Discord DMs from your phone
+
+1. Open the Discord Developer Portal, create an application, and open **Bot**. Use **Reset Token** to generate a bot token and copy it to `DISCORD_BOT_TOKEN` in `.env`. Leave all privileged gateway intents off, including Message Content. [Discord Developer Portal](https://discord.com/developers/applications)
+2. In Discord, enable **User Settings → Advanced → Developer Mode**. Open your own user profile, choose **Copy User ID**, and put the digits in `DISCORD_OWNER_ID`. Use your account ID, which differs from the bot ID.
+3. In the application's **Installation** tab, enable **Guild Install**. Under its default install settings, select the `bot` and `applications.commands` scopes. Leave server permissions empty and use the Discord-provided install link to add the bot to a private server you control. Gwen only uses direct messages.
+4. From the Gwen folder, run the commands below. Keep your Mac on and connected. Set `KEEP_AWAKE=true` in `.env` to prevent idle sleep with `caffeinate -i` while Gwen is running.
+
+   ```sh
+   uv sync --locked --extra discord
+   uv run --locked --extra discord python -m gwen --discord
+   ```
+
+5. Open the bot's profile from the private server and start a DM. Ask for system info, then ask it to open Calculator to see the **Approve** and **Deny** buttons. Check the tool name and arguments above the buttons. After two minutes, an unanswered request is denied. If buttons cannot be sent, reply directly to the bot's approval message with `yes` or `no`. Use `/reset` to clear this process's conversation memory. If the slash command hasn't appeared, send `/reset` as plain text.
+
+Keep the bot token private and reset it in the Developer Portal if it is exposed. Only your configured account can use the bot in a DM or approve tools. Discord stores messages, and your configured model provider receives conversation context and tool results. Avoid putting secrets in DMs or asking Gwen to read sensitive clipboard or file data. Terminal mode remains available with `uv run --locked python -m gwen`.
+
 ## Tests
 
-Run the offline tests from the Gwen folder. They use the standard library's `unittest` and require no API key.
+Run the offline tests from the Gwen folder. They use the standard library's `unittest` and require no API keys or Discord credentials. The Discord cases are skipped when the extra is absent.
 
 ```sh
-uv run --locked python -m unittest discover -s tests -v
+uv run --locked --extra discord python -m unittest discover -s tests -v
 ```
 
 For a Mac smoke test, start Gwen and ask it to use `get_system_info`. Then ask it to open Calculator, check the exact tool and arguments in the prompt, and type `n` to verify that it does not open. Repeat with `y` to verify that it does. Check `gwen-tools.log` for the outcomes.
