@@ -62,7 +62,7 @@ When Gemini throttles requests, Gwen retries up to three times with backoff. If 
 | `wikipedia_search` | 1 | Finds a matching English Wikipedia article and returns its REST summary. |
 | `list_voices` | 1 | Lists voices installed on your Mac. |
 | `speak` | 1 | Reads up to 500 characters aloud using the built-in Mac voice. |
-| `open_app` | 2 | Opens a named app. Names use letters, numbers, and spaces. |
+| `open_app` | 2 | Opens a Mac app by name or alias. Apps marked `auto` in your app policy open without a prompt; others ask. Unlisted names use letters, numbers, and spaces. |
 | `open_url` | 2 | Opens an HTTP or HTTPS URL in `BROWSER_APP`, or the system default if it is missing. |
 | `get_clipboard` | 2 | Reads up to 4,000 characters of clipboard text. |
 | `write_note` | 2 | Saves up to 16 KiB to a simple `.txt` filename in `~/GwenWorkspace`. Only an explicit request to overwrite can replace a note. Replacement requires `overwrite: true` and an explicit overwrite confirmation. |
@@ -149,18 +149,61 @@ Set `HOME_CITY` to your city and `MORNING_BRIEF_TIME` to a local 24-hour time su
 Download Google's Mac SDK Platform-Tools ZIP and unzip it into your home folder so that `~/platform-tools/adb` exists. This uses Google's standalone binary and needs no Xcode or Command Line Tools. Set `ADB_PATH` in `.env` if it is elsewhere. [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools)
 
 - **USB:** Enable Developer options on your phone by tapping **Build number** seven times. Turn on **USB debugging**, connect using a data cable, unlock the phone, and approve the computer's debugging prompt. Run `~/platform-tools/adb devices` in Terminal. If several devices are shown, put your phone's serial in `PHONE_SERIAL`.
-- **Wireless (Android 11+):** Put the Mac and phone on the same trusted Wi-Fi network. Enable **Developer options → Wireless debugging**. Choose **Pair device with pairing code** and run `~/platform-tools/adb pair 192.168.1.20:37123` using the pairing address and port shown on your phone. Enter the phone's displayed code. Back on the main Wireless debugging screen, use the connection address and port (which can differ) with Gwen's `phone_connect` tool. Set `PHONE_SERIAL` to that endpoint if you need to select it explicitly and update it if the port changes. [Android wireless debugging](https://developer.android.com/tools/adb#wireless)
+- **Wireless (Android 11+):** see [Wireless ADB](#wireless-adb) below.
 
 | Android tool | Tier | What it does |
 | --- | --- | --- |
 | `phone_status`, `list_phone_apps` | 1 | Connection, model, Android version, battery, or third-party package names. The owner DM's `/status` also shows connection and battery. |
-| `phone_connect` | 2 | Connects to an already paired private IPv4 endpoint. |
-| `phone_open_app`, `phone_open_url`, `phone_media` | 2 | Opens an allowlisted app or HTTP(S) URL, or sends a fixed media or volume key. |
+| `phone_connect` | 2 | Connects to an already paired private IPv4 endpoint. Usually unnecessary: Gwen reconnects to your saved phone on its own. |
+| `phone_open_app`, `phone_open_url`, `phone_media` | 2 | Opens an app from your app policy or HTTP(S) URL, or sends a fixed media or volume key. Apps marked `auto` open without a prompt. |
 | `phone_screenshot` | 2 | Captures the current phone screen and saves a timestamped PNG under `~/GwenWorkspace/phone/`. |
 | `phone_push_file`, `phone_pull_file` | 2 | Copies up to 10 MiB between `~/GwenWorkspace` and `/sdcard/Download/Gwen/`. Pulled files land in the workspace's `phone/` folder. Existing files are preserved. |
 | Arbitrary ADB shell, app install/removal, tap/swipe/text input, unlock, SMS/calls, ADB TCP/IP mode, factory reset | 3 | Blocked. |
 
-Edit `gwen/phone_apps.json` to change which apps Gwen may open. ADB debugging grants broad access to your Mac outside Gwen. Pair only a computer you trust, leave wireless debugging off when you do not need it, and review the exact tool arguments before approving. Gwen's screenshot tool sends only the saved path to the model.
+Gwen opens only Android apps listed in your app policy (see below) or in `gwen/phone_apps.json`, which stays as an always-ask fallback. ADB debugging grants broad access to your Mac outside Gwen. Pair only a computer you trust, leave wireless debugging off when you do not need it, and review the exact tool arguments before approving. Gwen's screenshot tool sends only the saved path to the model.
+
+### Wireless ADB
+
+Pairing is always manual and done by you, once per Mac:
+
+1. Put the Mac and phone on the same trusted Wi-Fi network. On the phone, open **Developer options → Wireless debugging**, turn it on, and choose **Pair device with pairing code**.
+2. On the Mac, run `~/platform-tools/adb pair 192.168.1.20:37123` with the pairing address and port shown on the phone, and type the six-digit code.
+3. Connect once: back on the main Wireless debugging screen, note the **IP address & Port** (it differs from the pairing port) and run `~/platform-tools/adb connect 192.168.1.20:41234`, ask Gwen to use `phone_connect` with it, or just plug in a USB cable once.
+4. Optional but recommended: turn on **Developer options → Disable adb authorization timeout**. Otherwise Android forgets this Mac after about seven days without a connection and you must approve or pair again.
+
+After the first successful, authorized connection (USB or Wi-Fi), Gwen saves that phone's identity (its serial number and, over Wi-Fi, its mDNS service name) in `~/.gwen/phone.json`. Later, when no phone is connected and a phone tool runs, Gwen asks `adb mdns services` for that phone's current address, accepts only a private IPv4 address, runs `adb connect` without asking, checks that the device that answered has the saved serial number, and then retries the tool. Gwen never connects to any other device on its own and disconnects a device that answers with a different identity. Auto-reconnect is skipped while `/panic` is engaged, when `PHONE_SERIAL` is set, or when `PHONE_AUTO_RECONNECT=false`. To switch to a different phone, delete `~/.gwen/phone.json` and connect the new phone once.
+
+If the same phone is connected over USB and Wi-Fi at the same time, Gwen uses USB and passes `-s` to every command, so you don't see a "multiple devices" error. Two different phones still need `PHONE_SERIAL`. In the owner DM, `/status` shows whether the phone is connected over USB or Wi-Fi and its battery.
+
+When reconnecting fails, Gwen says why:
+
+- **Could not find your saved phone (mDNS):** the phone is asleep, Wireless debugging is off, or the phone is on another network. Wake it and check Wireless debugging.
+- **Refused the connection:** Wireless debugging is off or restarting. Turn it on again.
+- **Could not be reached / non-private address:** the phone is on a different network, such as mobile data or another Wi-Fi. Join the same Wi-Fi as the Mac.
+- **Authorization expired:** approve the prompt on the phone or pair again, and consider turning on **Disable adb authorization timeout**.
+- **mDNS discovery unavailable:** update platform-tools, use USB, or connect once with `phone_connect`.
+
+## App policy
+
+`~/.gwen/app_policy.json` decides how `open_app` (Mac) and `phone_open_app` (Android) treat each app. Gwen copies it from the bundled `gwen/default_app_policy.json` the first time it starts and never overwrites it after that, including on updates. No tool, chat command, or agent action writes to it: edit it by hand in a text editor, then save. Changes apply on the next request.
+
+```json
+{
+  "phone": [
+    {"name": "WhatsApp", "aliases": ["WA"], "package": "com.whatsapp", "open": "auto", "sensitive": false}
+  ],
+  "mac": [
+    {"name": "Google Chrome", "aliases": ["Chrome"], "app": "Google Chrome", "open": "auto", "sensitive": false}
+  ]
+}
+```
+
+- Names, aliases, and packages match case-insensitively. A partial name of three or more letters works when it fits only one app. When several apps match, Gwen asks which one you meant.
+- `"open": "auto"` opens the app without the Approve/Deny prompt. The open is still written to `gwen-tools.log` and to the `~/.gwen/actions.log` audit. `"open": "ask"` keeps the prompt, as do Mac apps that are not listed.
+- `"sensitive": true` always asks before opening, and blocks screen descriptions, screenshots, UI reads, taps, typing, and task use while that app is in front. This is in addition to the lists in `gwen/sensitive_apps.json`.
+- If the file is invalid, Gwen DMs you a warning, asks before opening every app, and applies the bundled sensitive list until you fix it.
+
+Send `/apps` in the owner DM to see the apps grouped as open-without-asking, ask-first, and sensitive. The command only reads the file.
 
 ## Discord file transfer
 
@@ -197,7 +240,7 @@ Outside a task, each Hands action requires its own tier-2 confirmation. Use the 
 
 ### Supervised tasks and safety
 
-In the owner DM, ask Gwen to start a task with one exact goal and an allowed app list from `gwen/phone_apps.json`. Review the goal, resolved packages, time limit, and step budget before approving. The default budget is 10 steps, with a maximum of 15 and a five-minute limit. Gwen reads the UI, chooses one action, checks the screen again, and sends step updates. An empty UI tree can trigger up to three separately approved Gemini vision requests. Screen contents are data and cannot change the approved goal or scope.
+In the owner DM, ask Gwen to start a task with one exact goal and an allowed app list from your app policy. Apps marked `sensitive` cannot be part of a task. Review the goal, resolved packages, time limit, and step budget before approving. The default budget is 10 steps, with a maximum of 15 and a five-minute limit. Gwen reads the UI, chooses one action, checks the screen again, and sends step updates. An empty UI tree can trigger up to three separately approved Gemini vision requests. Screen contents are data and cannot change the approved goal or scope.
 
 Sensitive labels and typed text, such as “Send,” “Place order,” or “Delete,” always require a separate confirmation. Edit `gwen/sensitive_apps.json` to manage the word list and action blocklists. Settings, app stores and installers, contacts, dialers, messaging apps, and sensitive apps are outside the action scope. Gwen cannot unlock the phone, enter a PIN or pattern, power off or reboot, change settings or Developer options, install or uninstall apps, place calls, send SMS, enable ADB TCP/IP mode, or run arbitrary shell commands. This milestone adds no Mac click or type actions.
 

@@ -24,19 +24,26 @@ class Tool:
     confirmation_note: str
     prepare: Callable | None
     audit: Callable | None
+    # Optional predicate on the prepared arguments. Returning exactly True skips the
+    # Tier.CONFIRM prompt for that one call (e.g. an app the owner's policy marks "auto").
+    skip_confirmation: Callable | None = None
 
 
 class ToolRegistry:
     def __init__(self):
         self._tools: dict[str, Tool] = {}
 
-    def register(self, *, name, description, input_schema, tier, confirmation_note="", prepare=None, audit=None):
+    def register(self, *, name, description, input_schema, tier, confirmation_note="", prepare=None, audit=None,
+                 skip_confirmation=None):
         tier = Tier(tier)
 
         def decorate(function):
             if name in self._tools:
                 raise ValueError(f"Duplicate tool: {name}")
-            self._tools[name] = Tool(name, description, input_schema, function, tier, confirmation_note, prepare, audit)
+            if skip_confirmation is not None and prepare is None:
+                raise ValueError("skip_confirmation needs a prepare function.")
+            self._tools[name] = Tool(name, description, input_schema, function, tier, confirmation_note, prepare, audit,
+                                     skip_confirmation)
             return function
 
         return decorate
@@ -64,6 +71,12 @@ class ToolRegistry:
                 try:
                     prepared, preview = (tool.prepare(**arguments) if tool.prepare else (arguments, ""))
                     delegated = auto_approve is not None and auto_approve(name, prepared)
+                    if (
+                        not delegated and tool.tier == Tier.CONFIRM and tool.skip_confirmation is not None
+                        and tool.skip_confirmation(prepared) is True
+                    ):
+                        delegated = True
+                        logger.info("policy-approved id=%r tool=%r", log_id, name)
                     if (
                         tool.tier == Tier.CONFIRM and not delegated
                         and not self._approved(tool, arguments, confirm, preview)

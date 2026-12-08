@@ -53,3 +53,15 @@ def record_action(name, arguments, prepared, outcome):
         "outcome": outcome,
         "typed_length": len(text) if name == "phone_type_text" and isinstance(text, str) else None,
     })
+
+
+def record_open(name, arguments, prepared, outcome):
+    app = (prepared or {}).get("app")
+    append({
+        "timestamp": datetime.now(UTC).isoformat(),
+        "task_id": task_id.get(),
+        "action": name,
+        "app": getattr(app, "target", None),
+        "approval": ("auto" if app.auto else "ask") if app is not None else None,
+        "outcome": outcome,
+    })

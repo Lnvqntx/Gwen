@@ -8,6 +8,7 @@ from pathlib import Path
 
 from dotenv import dotenv_values
 
+from . import app_policy
 from .tool_data import untrusted_data, web_url
 
 MAX_SPEAK_CHARS = 500
@@ -115,6 +116,22 @@ def app_name(name):
 def open_app(name):
     mac_command(["/usr/bin/open", "-a", app_name(name)])
     return "Opened the app."
+
+
+def prepare_open_app(name):
+    entry = app_policy.resolve_mac(name)
+    if entry is None:
+        # Unknown apps keep the approval prompt and the strict name check.
+        entry = app_policy.AppEntry(app_name(name), app_name(name), "ask", False)
+    mode = "auto" if entry.auto else "ask"
+    return {"app": entry}, f"App: {entry.name}. App policy: {mode}."
+
+
+def open_app_entry(app):
+    if not isinstance(app, app_policy.AppEntry) or not app_policy.MAC_APP.fullmatch(app.target):
+        raise ValueError("Choose an app from your app policy.")
+    mac_command(["/usr/bin/open", "-a", app.target])
+    return f"Opened {app.name}."
 
 
 def open_url(url):

@@ -218,3 +218,73 @@ class PhoneControlTests(unittest.IsolatedAsyncioTestCase):
             await bot.slash_resume(owner)
             self.assertFalse(phone_safety.is_panicked())
             self.assertTrue(bot.tasks.active.stopped.is_set())
+
+
+class AppPolicyCommandTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch("pathlib.Path.home", return_value=self.home))
+        self.bot = GwenDiscord(DiscordSettings("secret-test-token", OWNER.id, False), Mock(), run_turn,
+                               logging.getLogger("tests.discord"))
+
+    async def test_apps_is_owner_only_and_read_only(self):
+        from gwen import app_policy
+
+        app_policy.install_defaults()
+        before = app_policy.policy_path().read_bytes()
+        channel = Channel()
+        stranger = interaction(channel, STRANGER)
+        with self.assertLogs("tests.discord"):
+            await self.bot.slash_apps(stranger)
+        stranger.followup.send.assert_not_awaited()
+        owner = interaction(channel, OWNER)
+        await self.bot.slash_apps(owner)
+        text = "".join(call.args[0] for call in owner.followup.send.await_args_list)
+        for expected in ("Open without asking", "WhatsApp (WA)", "Ask first", "Zen Mode", "Sensitive", "PhonePe", "Mac apps"):
+            self.assertIn(expected, text)
+        await self.bot.on_message(event(channel, "/apps"))
+        self.assertIn("Phone apps:", "".join(channel.sent))
+        self.assertEqual(app_policy.policy_path().read_bytes(), before)
+
+    async def test_invalid_policy_warns_owner_once(self):
+        from gwen import app_policy
+
+        app_policy.policy_path().parent.mkdir()
+        app_policy.policy_path().write_text("{broken")
+        self.bot.send_owner = AsyncMock()
+        await self.bot.check_policy()
+        await self.bot.check_policy()
+        self.bot.send_owner.assert_awaited_once()
+        self.assertIn("asks for approval", self.bot.send_owner.await_args.args[0])
+        app_policy.policy_path().unlink()
+        await self.bot.check_policy()
+        self.assertEqual(self.bot.policy_warning, "")
+
+
+class StatusTests(unittest.IsolatedAsyncioTestCase):
+    async def test_status_shows_connection_mode_and_phone_battery(self):
+        import tempfile
+        from pathlib import Path
+
+        from test_wireless import HOME_WIFI, OURS, FakeAdb
+
+        adb = FakeAdb()
+        bot = GwenDiscord(DiscordSettings("secret-test-token", OWNER.id, False), Mock(), run_turn,
+                          logging.getLogger("tests.discord"))
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("pathlib.Path.home", return_value=Path(directory)),
+            patch("gwen.phone.dotenv_values", return_value={"ADB_PATH": "/adb"}),
+            patch("gwen.phone.subprocess.run", side_effect=adb),
+            patch("gwen.discord_bot.get_system_info", return_value="Mac info"),
+        ):
+            adb.devices = {OURS: "device", HOME_WIFI: "device"}
+            self.assertIn("Android: Connected over USB (usb). Battery: 80% (charging)", await bot.status_text())
+            adb.devices = {HOME_WIFI: "device"}
+            self.assertIn("Android: Connected over Wi-Fi (wifi). Battery: 80% (charging)", await bot.status_text())
+            adb.devices = {}
+            adb.mdns = "List of discovered mdns services\n"
+            self.assertIn("Wireless debugging is on", await bot.status_text())

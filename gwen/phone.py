@@ -1,5 +1,6 @@
 import ipaddress
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -9,7 +10,8 @@ from uuid import uuid4
 
 from dotenv import dotenv_values
 
-from .phone_safety import check_enabled
+from . import app_policy
+from .phone_safety import check_enabled, is_panicked
 from .screen_privacy import check_android
 from .tool_data import untrusted_data, web_url
 from .workspace import MAX_TRANSFER_BYTES, read_workspace, save_workspace, workspace_parts
@@ -17,7 +19,7 @@ from .workspace import MAX_TRANSFER_BYTES, read_workspace, save_workspace, works
 PRIVATE_NETWORKS = tuple(ipaddress.IPv4Network(cidr) for cidr in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
 ))
-PACKAGE = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+")
+PACKAGE = app_policy.PACKAGE
 MEDIA_KEYS = {
     "play/pause": "KEYCODE_MEDIA_PLAY_PAUSE", "next": "KEYCODE_MEDIA_NEXT",
     "previous": "KEYCODE_MEDIA_PREVIOUS", "volume up": "KEYCODE_VOLUME_UP",
@@ -43,12 +45,133 @@ STATUS_COMMANDS = {
     ("shell", "dumpsys", "window"),
     ("shell", "getprop", "ro.product.model"),
     ("shell", "getprop", "ro.build.version.release"),
+    ("shell", "getprop", "ro.serialno"),
     ("shell", "pm", "list", "packages", "-3"),
 }
+SERIAL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}")
+ADDRESS = re.compile(r"([0-9]{1,3}(?:\.[0-9]{1,3}){3}):([0-9]{1,5})")
+MDNS_INSTANCE = re.compile(r"adb-[A-Za-z0-9_.-]{1,120}")
+MDNS_CONNECT = re.compile(r"_adb-tls-connect\._tcp\.?")
+MDNS_TRANSPORT = re.compile(r"(adb-[A-Za-z0-9_.-]{1,120})\._adb-tls-connect\._tcp\.?")
+
+TIMEOUT_HINT = (
+    " If this keeps happening over Wi-Fi, turn on Developer options → Disable adb authorization timeout."
+)
+UNAUTHORIZED = "Android is unauthorized. Unlock the phone and approve the debugging prompt." + TIMEOUT_HINT
+AUTH_EXPIRED = (
+    "Your phone no longer trusts this Mac: its ADB authorization expired. Unlock the phone and approve the "
+    "debugging prompt, or pair again under Developer options → Wireless debugging → Pair device with pairing code. "
+    "To keep it from expiring, turn on Developer options → Disable adb authorization timeout."
+)
+WIRELESS_OFF = (
+    "The phone refused the connection, so Wireless debugging is probably off or restarting. "
+    "On the phone, turn on Developer options → Wireless debugging."
+)
+OTHER_NETWORK = (
+    "The phone could not be reached. It is probably on a different network: "
+    "put the Mac and phone on the same Wi-Fi and try again."
+)
+PUBLIC_NETWORK = (
+    "Your phone is advertising a non-private address, so it is on a network Gwen will not use. "
+    "Put the Mac and phone on the same home Wi-Fi and try again."
+)
+NOT_FOUND = (
+    "No phone is connected and Gwen could not find your saved phone on the network (mDNS). "
+    "Check that the phone is awake, Developer options → Wireless debugging is on, and both devices are "
+    "on the same Wi-Fi. Or connect a USB cable."
+)
+MDNS_UNAVAILABLE = (
+    "No phone is connected and ADB's network discovery (mDNS) is unavailable. Update platform-tools, "
+    "connect a USB cable, or use phone_connect with the address on the Wireless debugging screen."
+)
+UNKNOWN_DEVICE = "The device that answered is not your saved phone, so Gwen disconnected it."
 
 
 class AdbError(ValueError):
     pass
+
+
+class NoDevice(AdbError):
+    pass
+
+
+def identity_path():
+    return Path.home() / ".gwen" / "phone.json"
+
+
+def load_identity():
+    """The phone Gwen may reconnect to on its own, or None."""
+    try:
+        path = identity_path()
+        if path.is_symlink():
+            return None
+        identity = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(identity, dict) or not isinstance(identity.get("serial"), str):
+        return None
+    mdns = identity.get("mdns")
+    if not SERIAL.fullmatch(identity["serial"]) or ADDRESS.fullmatch(identity["serial"]):
+        return None
+    if mdns is not None and (not isinstance(mdns, str) or not MDNS_INSTANCE.fullmatch(mdns)):
+        return None
+    return {"serial": identity["serial"], "mdns": mdns}
+
+
+def save_identity(serial, mdns=None):
+    path = identity_path()
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    data = json.dumps({"serial": serial, "mdns": mdns}).encode()
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        return
+    with os.fdopen(fd, "wb") as file:
+        file.write(data)
+
+
+def private_endpoint(address):
+    """Return a normalized private IPv4 ip:port, or None."""
+    match = ADDRESS.fullmatch(address) if isinstance(address, str) else None
+    if not match:
+        return None
+    try:
+        ip = ipaddress.IPv4Address(match[1])
+    except ipaddress.AddressValueError:
+        return None
+    port = int(match[2])
+    if not 1 <= port <= 65535 or not any(ip in network for network in PRIVATE_NETWORKS):
+        return None
+    return f"{ip}:{port}"
+
+
+def parse_mdns(output):
+    """(instance, address) pairs for adb's TLS connect services."""
+    services = []
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) == 3 and MDNS_INSTANCE.fullmatch(fields[0]) and MDNS_CONNECT.fullmatch(fields[1]):
+            services.append((fields[0], fields[2]))
+    return services
+
+
+def is_wireless(serial):
+    return bool(ADDRESS.fullmatch(serial) or MDNS_TRANSPORT.fullmatch(serial))
+
+
+def connection_mode(serial):
+    return "wifi" if is_wireless(serial) else "usb"
+
+
+def connect_error(reply):
+    text = reply.casefold()
+    if "authenticate" in text or "unauthorized" in text:
+        return AUTH_EXPIRED
+    if "refused" in text:
+        return WIRELESS_OFF
+    if any(word in text for word in ("no route", "unreachable", "timed out", "timeout")):
+        return OTHER_NETWORK
+    return "Could not connect. Check that Wireless debugging is on and the phone was paired with this Mac."
 
 
 class Phone:
@@ -56,8 +179,12 @@ class Phone:
         settings = dotenv_values(".env", interpolate=False)
         self.adb = str(Path(settings.get("ADB_PATH") or "~/platform-tools/adb").expanduser().absolute())
         self.serial = (settings.get("PHONE_SERIAL") or "").strip()
-        if self.serial and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", self.serial):
+        if self.serial and not SERIAL.fullmatch(self.serial):
             raise AdbError("Check PHONE_SERIAL in .env.")
+        reconnect = (settings.get("PHONE_AUTO_RECONNECT") or "true").strip().lower()
+        if reconnect not in ("true", "false"):
+            raise AdbError("Set PHONE_AUTO_RECONNECT to true or false.")
+        self.auto_reconnect = reconnect == "true"
 
     def run(self, args, *, serial=None, data=None, timeout=12):
         if tuple(args) not in STATUS_COMMANDS:
@@ -74,7 +201,7 @@ class Phone:
         except subprocess.CalledProcessError as exc:
             stderr = (exc.stderr or b"").lower()
             if b"unauthorized" in stderr:
-                raise AdbError("Android is unauthorized. Unlock the phone and approve the debugging prompt.") from None
+                raise AdbError(UNAUTHORIZED) from None
             if b"offline" in stderr or b"not found" in stderr:
                 raise AdbError("Android is offline or disconnected. Check the USB or Wi-Fi connection.") from None
             raise AdbError("The Android command failed. Check the connection and requested file or app.") from None
@@ -82,24 +209,124 @@ class Phone:
             raise AdbError("ADB could not start. Check the configured binary.") from None
         return result.stdout
 
-    def device(self):
+    def raw(self, args, *, timeout=15):
+        """Run a fixed adb host command and return (exit code, combined output) for diagnosis."""
+        try:
+            result = subprocess.run([self.adb, *args], capture_output=True, timeout=timeout)
+        except FileNotFoundError:
+            raise AdbError("ADB is missing. Set ADB_PATH to the Android platform-tools adb binary.") from None
+        except subprocess.TimeoutExpired:
+            raise AdbError(OTHER_NETWORK if args[0] == "connect" else "ADB timed out.") from None
+        except OSError:
+            raise AdbError("ADB could not start. Check the configured binary.") from None
+        output = b"".join(part for part in (result.stdout, result.stderr) if isinstance(part, bytes))
+        return result.returncode, output.decode(errors="replace")
+
+    def connect(self, endpoint):
+        check_enabled()
+        _, reply = self.raw(["connect", endpoint])
+        if not reply.strip().startswith(("connected to ", "already connected to ")):
+            raise AdbError(connect_error(reply))
+
+    def devices(self):
         devices = {}
         for line in self.run(["devices"]).decode(errors="replace").splitlines():
             fields = line.split("\t", 1)
-            if len(fields) == 2 and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", fields[0]):
+            if len(fields) == 2 and SERIAL.fullmatch(fields[0]):
                 devices[fields[0]] = fields[1].strip()
-        if not self.serial and len(devices) > 1:
+        return devices
+
+    def hardware_serial(self, serial):
+        value = self.run(["shell", "getprop", "ro.serialno"], serial=serial).decode(errors="replace").strip()
+        return value if SERIAL.fullmatch(value) and not ADDRESS.fullmatch(value) else None
+
+    def select(self, devices):
+        if self.serial:
+            state = devices.get(self.serial)
+            if state == "device":
+                return self.serial
+            if state == "unauthorized":
+                raise AdbError(UNAUTHORIZED)
+            if state == "offline":
+                raise NoDevice("Android is offline. Reconnect it and try again.")
+            raise NoDevice("No authorized Android phone is connected.")
+        ready = sorted(serial for serial, state in devices.items() if state == "device")
+        if not ready:
+            if "unauthorized" in devices.values():
+                raise AdbError(UNAUTHORIZED)
+            if "offline" in devices.values():
+                raise NoDevice("Android is offline. Reconnect it and try again.")
+            raise NoDevice("No authorized Android phone is connected.")
+        if len(ready) == 1:
+            return ready[0]
+        # The same phone can be attached over USB and Wi-Fi at once. Prefer USB.
+        identities = {self.hardware_serial(serial) for serial in ready}
+        if len(identities) != 1 or None in identities:
             raise AdbError("Multiple Android devices found. Set PHONE_SERIAL in .env.")
-        serial = self.serial or next(iter(devices), "")
-        state = devices.get(serial)
-        if state == "unauthorized":
-            raise AdbError("Android is unauthorized. Unlock the phone and approve the debugging prompt.")
-        if state == "offline":
-            raise AdbError("Android is offline. Reconnect it and try again.")
-        if state != "device":
-            raise AdbError("No authorized Android phone is connected.")
+        return next((serial for serial in ready if not is_wireless(serial)), ready[0])
+
+    def device(self):
+        try:
+            serial = self.select(self.devices())
+        except NoDevice:
+            identity = load_identity()
+            if self.serial or not self.auto_reconnect or identity is None or is_panicked():
+                raise
+            self.reconnect(identity)
+            serial = self.select(self.devices())
+        self.remember(serial)
         return serial
 
+    def reconnect(self, identity):
+        """Reconnect over Wi-Fi to the saved phone only. Pairing stays manual."""
+        code, output = self.raw(["mdns", "services"])
+        if code != 0:
+            raise AdbError(MDNS_UNAVAILABLE)
+        prefix = f"adb-{identity['serial']}-"
+        addresses = [
+            address for instance, address in parse_mdns(output)
+            if instance == identity["mdns"] or instance.startswith(prefix)
+        ]
+        if not addresses:
+            raise AdbError(NOT_FOUND)
+        endpoints = [endpoint for endpoint in dict.fromkeys(map(private_endpoint, addresses)) if endpoint]
+        if not endpoints:
+            raise AdbError(PUBLIC_NETWORK)
+        error = None
+        for endpoint in endpoints:
+            try:
+                self.connect(endpoint)
+            except AdbError as exc:
+                error = exc
+                continue
+            try:
+                verified = self.hardware_serial(endpoint) == identity["serial"]
+            except AdbError as exc:
+                verified, error = False, AdbError(AUTH_EXPIRED if "unauthorized" in str(exc) else str(exc))
+            else:
+                error = None if verified else AdbError(UNKNOWN_DEVICE)
+            if verified:
+                return endpoint
+            self.raw(["disconnect", endpoint])
+            raise error
+        raise error
+
+    def remember(self, serial):
+        """Save the first authorized phone so Gwen can find it on Wi-Fi later."""
+        if os.path.lexists(identity_path()):
+            return
+        try:
+            transport = MDNS_TRANSPORT.fullmatch(serial)
+            if transport:
+                hardware, mdns = transport[1][4:].rpartition("-")[0], transport[1]
+            elif ADDRESS.fullmatch(serial):
+                hardware, mdns = self.hardware_serial(serial), None
+            else:
+                hardware, mdns = serial, None
+            if hardware and SERIAL.fullmatch(hardware) and not ADDRESS.fullmatch(hardware):
+                save_identity(hardware, mdns)
+        except (OSError, AdbError):
+            pass
 
     def foreground(self, serial):
         output = self.run(["shell", "dumpsys", "window"], serial=serial).decode(errors="replace")
@@ -161,11 +388,12 @@ def status(*, details=False):
         return str(exc)
     try:
         battery = battery_label(phone.run(["shell", "dumpsys", "battery"], serial=serial))
+        connected = f"Connected over {'Wi-Fi' if is_wireless(serial) else 'USB'} ({connection_mode(serial)}). Battery: {battery}"
         if not details:
-            return f"Connected. Battery: {battery}"
+            return connected
         model = phone.run(["shell", "getprop", "ro.product.model"], serial=serial).decode(errors="replace")
         version = phone.run(["shell", "getprop", "ro.build.version.release"], serial=serial).decode(errors="replace")
-        return f"Connected. Battery: {battery}\nModel: {model.strip()[:120]}\nAndroid: {version.strip()[:60]}"
+        return f"{connected}\nModel: {model.strip()[:120]}\nAndroid: {version.strip()[:60]}"
     except AdbError as exc:
         return f"Phone details unavailable. {exc}"
 
@@ -192,47 +420,39 @@ def list_phone_apps():
 def phone_connect(address):
     if not isinstance(address, str) or not re.fullmatch(r"[0-9.]{7,15}:[0-9]{1,5}", address):
         raise ValueError("Provide a private IPv4 address and port, such as 192.168.1.20:37123.")
-    host, port = address.split(":")
-    try:
-        ip = ipaddress.IPv4Address(host)
-    except ipaddress.AddressValueError:
-        raise ValueError("Provide a valid private IPv4 address.") from None
-    if not 1 <= int(port) <= 65535 or not any(ip in network for network in PRIVATE_NETWORKS):
+    endpoint = private_endpoint(address)
+    if endpoint is None:
         raise ValueError("Use a private IPv4 address and a port from 1 to 65535.")
-    reply = Phone().run(["connect", f"{ip}:{int(port)}"]).decode(errors="replace").strip()
-    if not reply.startswith(("connected to ", "already connected to ")):
-        raise AdbError("Could not connect. Pair the phone and use its current wireless debugging port.")
+    Phone().connect(endpoint)
     return "ADB connected to the phone."
 
 
 def resolve_app(app):
-    if not isinstance(app, str) or not app or len(app) > 120:
-        raise ValueError("Choose an app from gwen/phone_apps.json.")
-    try:
-        names = json.loads(Path(__file__).with_name("phone_apps.json").read_text(encoding="utf-8"))
-        if not isinstance(names, dict) or any(
-            not isinstance(package, str) or not PACKAGE.fullmatch(package) for package in names.values()
-        ):
-            raise ValueError
-    except (OSError, ValueError):
-        raise ValueError("Check the app allowlist in gwen/phone_apps.json.") from None
-    package = next((value for key, value in names.items() if key.casefold() == app.casefold() or value == app), None)
-    if package is None:
-        raise ValueError("That app is not in gwen/phone_apps.json.")
-    return package
+    return app_policy.resolve_phone(app).package
 
 
-def phone_open_app(app):
-    package = resolve_app(app)
+def prepare_open_app(app):
+    entry = app_policy.resolve_phone(app)
+    mode = "auto" if entry.auto else "ask"
+    return {"app": entry}, f"App: {entry.name} ({entry.package}). App policy: {mode}."
+
+
+def open_app_entry(app):
+    if not isinstance(app, app_policy.AppEntry):
+        raise ValueError("Choose an app from your app policy.")
     phone = Phone()
-    # Resolve only the allowlisted package's launcher activity via the system intent.
+    # Resolve only the policy package's launcher activity via the system intent.
     output = phone.run(
         ["shell", "am", "start", "-a", "android.intent.action.MAIN",
-         "-c", "android.intent.category.LAUNCHER", "-p", package], serial=phone.device(),
+         "-c", "android.intent.category.LAUNCHER", "-p", app.package], serial=phone.device(),
     )
     if b"Error:" in output:
         raise AdbError("The app does not have an available launcher activity.")
-    return "Opened the allowlisted app on Android."
+    return f"Opened {app.name} on Android."
+
+
+def phone_open_app(app):
+    return open_app_entry(app_policy.resolve_phone(app))
 
 
 def phone_open_url(url):

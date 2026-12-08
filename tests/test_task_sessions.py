@@ -112,3 +112,66 @@ class TasksTests(unittest.TestCase):
             self.manager.run(self.spec, brain, registry, self.logger, Mock(), Mock())
         schemas = brain.generate.call_args.args[1]
         self.assertNotIn("phone_describe_screen", {tool.name for tool in schemas})
+
+
+class TaskTypingTests(unittest.TestCase):
+    FIELD = f'<node class="android.widget.EditText" focused="true" enabled="true" package="{PACKAGE}" {{}} />'
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch("pathlib.Path.home", return_value=self.home))
+        self.enterContext(patch("gwen.hands.time.sleep"))
+        self.logger = logging.getLogger("tests.task_typing")
+
+    def type_in_task(self, current, observed=None, text="hello there", confirm=None):
+        from gwen.tools import registry
+
+        task = task_sessions.Task(task_sessions.TaskSpec("Type a note", (PACKAGE,), 5))
+        phone = Mock()
+        phone.foreground.return_value = PACKAGE
+        confirm = confirm or Mock(side_effect=AssertionError("Unexpected confirmation"))
+        tokens = (
+            (hands.task_guard, hands.task_guard.set(task.check)),
+            (hands.step_snapshot, hands.step_snapshot.set(observed or current)),
+        )
+        try:
+            with (
+                patch("gwen.hands.observe", return_value=(phone, current)),
+                patch("gwen.phone_eyes.read_snapshot", return_value=current),
+            ):
+                result = registry.execute(ToolCall("id", "phone_type_text", {"text": text}), self.logger,
+                                          confirm, auto_approve=task_sessions.can_delegate)
+        finally:
+            for variable, token in reversed(tokens):
+                variable.reset(token)
+        return result, phone
+
+    def test_focused_ordinary_field_types_without_extra_approval(self):
+        result, phone = self.type_in_task(snapshot(field=self.FIELD.format("")))
+        self.assertFalse(result.is_error, result.content)
+        phone.run.assert_called_once_with(["shell", "input", "text", "hello%sthere"], serial="serial")
+
+    def test_changed_screen_digest_is_rejected(self):
+        current = snapshot(field=self.FIELD.format(""))
+        result, phone = self.type_in_task(current, observed=replace(current, digest="observed-earlier"))
+        self.assertTrue(result.is_error)
+        self.assertIn("screen changed", result.content)
+        phone.run.assert_not_called()
+
+    def test_password_and_otp_fields_are_refused(self):
+        for attribute in ('password="true"', 'hint="Enter OTP"'):
+            with self.subTest(attribute=attribute):
+                result, phone = self.type_in_task(snapshot(field=self.FIELD.format(attribute)))
+                self.assertTrue(result.is_error)
+                self.assertIn("password, OTP, PIN, or card", result.content)
+                phone.run.assert_not_called()
+
+    def test_sensitive_typed_text_asks_instead_of_failing(self):
+        confirm = Mock(return_value="n")
+        result, phone = self.type_in_task(snapshot(field=self.FIELD.format("")), text="send it", confirm=confirm)
+        self.assertEqual(result.content, "User declined this tool call.")
+        confirm.assert_called_once()
+        phone.run.assert_not_called()

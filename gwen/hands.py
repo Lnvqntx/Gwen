@@ -38,13 +38,15 @@ def sensitive(*values):
     )
 
 
-def editable_field(root, package):
-    expected_snapshot = step_snapshot.get()
-    if expected_snapshot is not None and (
-        snapshot.serial, snapshot.package, snapshot.digest
-    ) != (expected_snapshot.serial, expected_snapshot.package, expected_snapshot.digest):
+def editable_field(root, package, snapshot=None):
+    # Inside a task, typing must target the exact screen the task loop observed.
+    expected = step_snapshot.get()
+    if expected is not None and (
+        snapshot is None
+        or (snapshot.serial, snapshot.package, snapshot.digest)
+        != (expected.serial, expected.package, expected.digest)
+    ):
         raise ValueError("The screen changed after the task observed it.")
-    target = None
     focused = [node for node in root.iter("node") if node.get("focused") == "true"]
     if len(focused) != 1:
         raise ValueError("Focus a single ordinary text field yourself before typing.")
@@ -163,7 +165,7 @@ def prepare(action, **arguments):
         and node.get("password") != "true"
         for key in ("text", "content-desc")
     ]
-    label, typed_length = action, 0
+    label, typed_length, target = action, 0, None
     values = list(focused)
     if action in ("tap_text", "tap_index"):
         expected = {"text"} if action == "tap_text" else {"index", "snapshot_id"}
@@ -179,7 +181,7 @@ def prepare(action, **arguments):
             raise ValueError("Use 1–200 ASCII letters, digits, spaces, or basic punctuation.")
         if phone_eyes.DIGITS.search(text):
             raise ValueError("Typing long digit sequences is blocked.")
-        label = editable_field(snapshot.root, snapshot.package)
+        label = editable_field(snapshot.root, snapshot.package, snapshot)
         values.extend((label, text))
         args = ("text", shlex.quote(text.replace(" ", "%s")))
         typed_length = len(text)
