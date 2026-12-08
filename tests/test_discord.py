@@ -262,3 +262,29 @@ class AppPolicyCommandTests(unittest.IsolatedAsyncioTestCase):
         app_policy.policy_path().unlink()
         await self.bot.check_policy()
         self.assertEqual(self.bot.policy_warning, "")
+
+
+class StatusTests(unittest.IsolatedAsyncioTestCase):
+    async def test_status_shows_connection_mode_and_phone_battery(self):
+        import tempfile
+        from pathlib import Path
+
+        from test_wireless import HOME_WIFI, OURS, FakeAdb
+
+        adb = FakeAdb()
+        bot = GwenDiscord(DiscordSettings("secret-test-token", OWNER.id, False), Mock(), run_turn,
+                          logging.getLogger("tests.discord"))
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("pathlib.Path.home", return_value=Path(directory)),
+            patch("gwen.phone.dotenv_values", return_value={"ADB_PATH": "/adb"}),
+            patch("gwen.phone.subprocess.run", side_effect=adb),
+            patch("gwen.discord_bot.get_system_info", return_value="Mac info"),
+        ):
+            adb.devices = {OURS: "device", HOME_WIFI: "device"}
+            self.assertIn("Android: Connected over USB (usb). Battery: 80% (charging)", await bot.status_text())
+            adb.devices = {HOME_WIFI: "device"}
+            self.assertIn("Android: Connected over Wi-Fi (wifi). Battery: 80% (charging)", await bot.status_text())
+            adb.devices = {}
+            adb.mdns = "List of discovered mdns services\n"
+            self.assertIn("Wireless debugging is on", await bot.status_text())

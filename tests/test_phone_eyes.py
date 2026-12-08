@@ -34,6 +34,7 @@ DUMP = b'''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 
 class PhoneEyesTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("pathlib.Path.home", return_value=Path(self.enterContext(tempfile.TemporaryDirectory()))))
         self.run = self.enterContext(patch("gwen.phone.subprocess.run"))
         self.enterContext(patch("gwen.phone.dotenv_values", return_value={"PHONE_SERIAL": "phone1"}))
 
