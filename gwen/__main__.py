@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 
+from . import app_policy
 from .brain.anthropic import AnthropicBrain
 from .brain.base import Brain, BrainError, Message, Text, ToolCall
 from .brain.gemini import GeminiBrain
@@ -99,6 +100,11 @@ def main(argv=()):
     parser = argparse.ArgumentParser(prog="python -m gwen")
     parser.add_argument("--discord", action="store_true", help="Use owner-only Discord DMs.")
     args = parser.parse_args(argv)
+    try:
+        # First run only: copy the bundled defaults. An existing policy is never replaced.
+        app_policy.install_defaults()
+    except OSError:
+        show_notice("Could not create ~/.gwen/app_policy.json. Using the bundled app policy.")
     try:
         config = Config.load()
         with httpx.Client(timeout=60, trust_env=config.provider != "ollama") as client:

@@ -6,9 +6,8 @@ from dataclasses import dataclass, field
 from threading import Event, Lock
 from uuid import uuid4
 
-from . import hands, phone_eyes
+from . import app_policy, hands, phone_eyes
 from .brain.base import BrainError, Message, Text, ToolCall
-from .phone import resolve_app
 from .screen_privacy import blocklist
 from .tool_data import untrusted_data
 
@@ -60,7 +59,12 @@ def prepare_task(goal, allowed_apps, max_steps=10):
         raise ValueError("Choose between one and eight allowed apps.")
     if type(max_steps) is not int or not 1 <= max_steps <= 15:
         raise ValueError("Choose a step budget between 1 and 15.")
-    apps = tuple(dict.fromkeys(resolve_app(app) for app in allowed_apps))
+    policy = app_policy.load()
+    entries = [app_policy.resolve_phone(app, policy) for app in allowed_apps]
+    for entry in entries:
+        if entry.sensitive:
+            raise ValueError(f"{entry.name} is marked sensitive in your app policy and cannot be used in a task.")
+    apps = tuple(dict.fromkeys(entry.package for entry in entries))
     for package in apps:
         hands.permits_actions(package)
     spec = TaskSpec(goal, apps, max_steps)

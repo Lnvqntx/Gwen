@@ -62,7 +62,7 @@ When Gemini throttles requests, Gwen retries up to three times with backoff. If 
 | `wikipedia_search` | 1 | Finds a matching English Wikipedia article and returns its REST summary. |
 | `list_voices` | 1 | Lists voices installed on your Mac. |
 | `speak` | 1 | Reads up to 500 characters aloud using the built-in Mac voice. |
-| `open_app` | 2 | Opens a named app. Names use letters, numbers, and spaces. |
+| `open_app` | 2 | Opens a Mac app by name or alias. Apps marked `auto` in your app policy open without a prompt; others ask. Unlisted names use letters, numbers, and spaces. |
 | `open_url` | 2 | Opens an HTTP or HTTPS URL in `BROWSER_APP`, or the system default if it is missing. |
 | `get_clipboard` | 2 | Reads up to 4,000 characters of clipboard text. |
 | `write_note` | 2 | Saves up to 16 KiB to a simple `.txt` filename in `~/GwenWorkspace`. Only an explicit request to overwrite can replace a note. Replacement requires `overwrite: true` and an explicit overwrite confirmation. |
@@ -155,12 +155,34 @@ Download Google's Mac SDK Platform-Tools ZIP and unzip it into your home folder 
 | --- | --- | --- |
 | `phone_status`, `list_phone_apps` | 1 | Connection, model, Android version, battery, or third-party package names. The owner DM's `/status` also shows connection and battery. |
 | `phone_connect` | 2 | Connects to an already paired private IPv4 endpoint. |
-| `phone_open_app`, `phone_open_url`, `phone_media` | 2 | Opens an allowlisted app or HTTP(S) URL, or sends a fixed media or volume key. |
+| `phone_open_app`, `phone_open_url`, `phone_media` | 2 | Opens an app from your app policy or HTTP(S) URL, or sends a fixed media or volume key. Apps marked `auto` open without a prompt. |
 | `phone_screenshot` | 2 | Captures the current phone screen and saves a timestamped PNG under `~/GwenWorkspace/phone/`. |
 | `phone_push_file`, `phone_pull_file` | 2 | Copies up to 10 MiB between `~/GwenWorkspace` and `/sdcard/Download/Gwen/`. Pulled files land in the workspace's `phone/` folder. Existing files are preserved. |
 | Arbitrary ADB shell, app install/removal, tap/swipe/text input, unlock, SMS/calls, ADB TCP/IP mode, factory reset | 3 | Blocked. |
 
-Edit `gwen/phone_apps.json` to change which apps Gwen may open. ADB debugging grants broad access to your Mac outside Gwen. Pair only a computer you trust, leave wireless debugging off when you do not need it, and review the exact tool arguments before approving. Gwen's screenshot tool sends only the saved path to the model.
+Gwen opens only Android apps listed in your app policy (see below) or in `gwen/phone_apps.json`, which stays as an always-ask fallback. ADB debugging grants broad access to your Mac outside Gwen. Pair only a computer you trust, leave wireless debugging off when you do not need it, and review the exact tool arguments before approving. Gwen's screenshot tool sends only the saved path to the model.
+
+## App policy
+
+`~/.gwen/app_policy.json` decides how `open_app` (Mac) and `phone_open_app` (Android) treat each app. Gwen copies it from the bundled `gwen/default_app_policy.json` the first time it starts and never overwrites it after that, including on updates. No tool, chat command, or agent action writes to it: edit it by hand in a text editor, then save. Changes apply on the next request.
+
+```json
+{
+  "phone": [
+    {"name": "WhatsApp", "aliases": ["WA"], "package": "com.whatsapp", "open": "auto", "sensitive": false}
+  ],
+  "mac": [
+    {"name": "Google Chrome", "aliases": ["Chrome"], "app": "Google Chrome", "open": "auto", "sensitive": false}
+  ]
+}
+```
+
+- Names, aliases, and packages match case-insensitively. A partial name of three or more letters works when it fits only one app. When several apps match, Gwen asks which one you meant.
+- `"open": "auto"` opens the app without the Approve/Deny prompt. The open is still written to `gwen-tools.log` and to the `~/.gwen/actions.log` audit. `"open": "ask"` keeps the prompt, as do Mac apps that are not listed.
+- `"sensitive": true` always asks before opening, and blocks screen descriptions, screenshots, UI reads, taps, typing, and task use while that app is in front. This is in addition to the lists in `gwen/sensitive_apps.json`.
+- If the file is invalid, Gwen DMs you a warning, asks before opening every app, and applies the bundled sensitive list until you fix it.
+
+Send `/apps` in the owner DM to see the apps grouped as open-without-asking, ask-first, and sensitive. The command only reads the file.
 
 ## Discord file transfer
 
@@ -197,7 +219,7 @@ Outside a task, each Hands action requires its own tier-2 confirmation. Use the 
 
 ### Supervised tasks and safety
 
-In the owner DM, ask Gwen to start a task with one exact goal and an allowed app list from `gwen/phone_apps.json`. Review the goal, resolved packages, time limit, and step budget before approving. The default budget is 10 steps, with a maximum of 15 and a five-minute limit. Gwen reads the UI, chooses one action, checks the screen again, and sends step updates. An empty UI tree can trigger up to three separately approved Gemini vision requests. Screen contents are data and cannot change the approved goal or scope.
+In the owner DM, ask Gwen to start a task with one exact goal and an allowed app list from your app policy. Apps marked `sensitive` cannot be part of a task. Review the goal, resolved packages, time limit, and step budget before approving. The default budget is 10 steps, with a maximum of 15 and a five-minute limit. Gwen reads the UI, chooses one action, checks the screen again, and sends step updates. An empty UI tree can trigger up to three separately approved Gemini vision requests. Screen contents are data and cannot change the approved goal or scope.
 
 Sensitive labels and typed text, such as “Send,” “Place order,” or “Delete,” always require a separate confirmation. Edit `gwen/sensitive_apps.json` to manage the word list and action blocklists. Settings, app stores and installers, contacts, dialers, messaging apps, and sensitive apps are outside the action scope. Gwen cannot unlock the phone, enter a PIN or pattern, power off or reboot, change settings or Developer options, install or uninstall apps, place calls, send SMS, enable ADB TCP/IP mode, or run arbitrary shell commands. This milestone adds no Mac click or type actions.
 

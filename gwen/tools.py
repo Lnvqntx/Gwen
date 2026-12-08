@@ -4,8 +4,10 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 
-from . import files, hands, mac, mac_eyes, phone, phone_eyes, reminders, search, storage, task_sessions, transfers, vision
-from .action_audit import record_action
+from . import (
+    app_policy, files, hands, mac, mac_eyes, phone, phone_eyes, reminders, search, storage, task_sessions, transfers, vision,
+)
+from .action_audit import record_action, record_open
 from .registry import Tier, ToolRegistry
 from .tool_data import untrusted_data
 
@@ -119,10 +121,20 @@ registry.register(
     input_schema=object_schema(required=("text",), text="string"), tier=Tier.AUTO,
 )(mac.speak)
 
+def policy_auto(prepared):
+    app = prepared.get("app")
+    return isinstance(app, app_policy.AppEntry) and app.auto
+
+
 registry.register(
-    name="open_app", description="Open an application by name with user confirmation.",
+    name="open_app",
+    description=(
+        "Open a Mac application by name or alias. Apps the owner's policy marks auto open directly; "
+        "others ask for confirmation. If several apps match, ask the user which one."
+    ),
     input_schema=object_schema(required=("name",), name="string"), tier=Tier.CONFIRM,
-)(mac.open_app)
+    prepare=mac.prepare_open_app, skip_confirmation=policy_auto, audit=record_open,
+)(mac.open_app_entry)
 
 registry.register(
     name="open_url", description="Open an HTTP or HTTPS URL in the configured browser with user confirmation.",
@@ -214,8 +226,6 @@ for function, description, schema, tier, note in (
      object_schema(), Tier.AUTO, ""),
     (phone.phone_connect, "Connect to an already paired private IPv4 Android debugging endpoint.",
      object_schema(required=("address",), address="string"), Tier.CONFIRM, ""),
-    (phone.phone_open_app, "Open an allowlisted Android app by friendly name or package.",
-     object_schema(required=("app",), app="string"), Tier.CONFIRM, ""),
     (phone.phone_open_url, "Open an HTTP or HTTPS URL on Android.",
      object_schema(required=("url",), url="string"), Tier.CONFIRM, ""),
     (phone.phone_media, "Send play/pause, next, previous, volume up, or volume down.",
@@ -231,6 +241,17 @@ for function, description, schema, tier, note in (
         name=function.__name__, description=description, input_schema=schema,
         tier=tier, confirmation_note=note,
     )(function)
+
+
+registry.register(
+    name="phone_open_app",
+    description=(
+        "Open an Android app from the owner's app policy by name, alias, or package. Apps marked auto open "
+        "directly; others ask for confirmation. If several apps match, ask the user which one."
+    ),
+    input_schema=object_schema(required=("app",), app="string"), tier=Tier.CONFIRM,
+    prepare=phone.prepare_open_app, skip_confirmation=policy_auto, audit=record_open,
+)(phone.open_app_entry)
 
 
 registry.register(

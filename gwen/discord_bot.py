@@ -15,7 +15,7 @@ from discord import app_commands
 from dotenv import dotenv_values
 
 from .brain.base import BrainError, Message, Text
-from . import phone, phone_safety, storage
+from . import app_policy, phone, phone_safety, storage
 from .reminder_time import clock_time, local_zone
 from .reminders import Scheduler
 from .mac import battery_info, get_system_info
@@ -147,6 +147,7 @@ class GwenDiscord(discord.Client):
         self.phone_approval = False
         self.resetting = False
         self.text_approval = None
+        self.policy_warning = ""
         self.tree = app_commands.CommandTree(self)
         self.tree.add_command(app_commands.Command(
             name="reset", description="Clear Gwen’s conversation memory.",
@@ -164,6 +165,7 @@ class GwenDiscord(discord.Client):
             ("stop", "Stop the current phone task.", self.slash_stop),
             ("panic", "Stop the task and disable phone actions.", self.slash_panic),
             ("resume", "Re-enable phone actions.", self.slash_resume),
+            ("apps", "List the app policy (read-only).", self.slash_apps),
         ):
             self.tree.add_command(app_commands.Command(
                 name=name, description=description, callback=callback,
@@ -202,6 +204,34 @@ class GwenDiscord(discord.Client):
 
     async def slash_resume(self, interaction: discord.Interaction):
         await self.slash_phone_control(interaction, "resume")
+
+    async def slash_apps(self, interaction: discord.Interaction):
+        if not self.authorized(interaction.user, interaction.channel, interaction.guild_id):
+            self.log.info("ignored unauthorized Discord command")
+            with suppress(discord.HTTPException):
+                await interaction.response.defer()
+            return
+        await interaction.response.defer(thinking=True)
+        for chunk in split_message(await self.apps_text()):
+            await interaction.followup.send(chunk)
+
+    async def apps_text(self):
+        # Read-only: this never writes the policy file.
+        try:
+            return await asyncio.to_thread(app_policy.summary)
+        except (OSError, ValueError):
+            self.record_error("App policy unavailable")
+            return "The app policy could not be read."
+
+    async def check_policy(self):
+        try:
+            warning = (await asyncio.to_thread(app_policy.load)).warning
+        except (OSError, ValueError):
+            warning = "The bundled app policy could not be read. Every app open asks for approval."
+        if warning and warning != self.policy_warning:
+            self.record_error("App policy invalid")
+            await self.send_owner(warning)
+        self.policy_warning = warning
 
     async def setup_hook(self):
         try:
@@ -242,6 +272,7 @@ class GwenDiscord(discord.Client):
     async def background_tick(self):
         now = datetime.now(UTC).astimezone(local_zone())
         await self.scheduler.tick(now, self.send_owner)
+        await self.check_policy()
         try:
             percent, state = await asyncio.to_thread(battery_info)
         except (ValueError, OSError):
@@ -394,6 +425,9 @@ class GwenDiscord(discord.Client):
             return
         if text.casefold() == "/status":
             await self.send_text(channel, await self.status_text())
+            return
+        if text.casefold() == "/apps":
+            await self.send_text(channel, await self.apps_text())
             return
         if text.casefold() == "/reset":
             await self.reset()

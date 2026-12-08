@@ -137,6 +137,7 @@ class GeminiTests(unittest.TestCase):
         with (
             patch("gwen.__main__.Config.load", return_value=Config("gemini", "key", DEFAULT_MODEL)),
             patch("gwen.__main__.tool_logger"),
+            patch("gwen.__main__.app_policy.install_defaults") as install_defaults,
             patch("gwen.__main__.create_brain", return_value=brain),
             patch("builtins.input", side_effect=["Rate limited", "Next message", "/exit"]),
             patch("gwen.brain.http.time.sleep") as sleep,
@@ -144,6 +145,7 @@ class GeminiTests(unittest.TestCase):
             redirect_stderr(io.StringIO()) as errors,
         ):
             self.assertEqual(main(), 0)
+        install_defaults.assert_called_once_with()
         self.assertEqual(sleep.call_args_list, [call(1), call(2), call(4)])
         self.assertIn("quota to reset", errors.getvalue())
         self.assertIn("Still here.", output.getvalue())

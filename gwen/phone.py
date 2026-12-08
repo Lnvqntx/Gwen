@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from dotenv import dotenv_values
 
+from . import app_policy
 from .phone_safety import check_enabled
 from .screen_privacy import check_android
 from .tool_data import untrusted_data, web_url
@@ -17,7 +18,7 @@ from .workspace import MAX_TRANSFER_BYTES, read_workspace, save_workspace, works
 PRIVATE_NETWORKS = tuple(ipaddress.IPv4Network(cidr) for cidr in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
 ))
-PACKAGE = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+")
+PACKAGE = app_policy.PACKAGE
 MEDIA_KEYS = {
     "play/pause": "KEYCODE_MEDIA_PLAY_PAUSE", "next": "KEYCODE_MEDIA_NEXT",
     "previous": "KEYCODE_MEDIA_PREVIOUS", "volume up": "KEYCODE_VOLUME_UP",
@@ -206,33 +207,31 @@ def phone_connect(address):
 
 
 def resolve_app(app):
-    if not isinstance(app, str) or not app or len(app) > 120:
-        raise ValueError("Choose an app from gwen/phone_apps.json.")
-    try:
-        names = json.loads(Path(__file__).with_name("phone_apps.json").read_text(encoding="utf-8"))
-        if not isinstance(names, dict) or any(
-            not isinstance(package, str) or not PACKAGE.fullmatch(package) for package in names.values()
-        ):
-            raise ValueError
-    except (OSError, ValueError):
-        raise ValueError("Check the app allowlist in gwen/phone_apps.json.") from None
-    package = next((value for key, value in names.items() if key.casefold() == app.casefold() or value == app), None)
-    if package is None:
-        raise ValueError("That app is not in gwen/phone_apps.json.")
-    return package
+    return app_policy.resolve_phone(app).package
 
 
-def phone_open_app(app):
-    package = resolve_app(app)
+def prepare_open_app(app):
+    entry = app_policy.resolve_phone(app)
+    mode = "auto" if entry.auto else "ask"
+    return {"app": entry}, f"App: {entry.name} ({entry.package}). App policy: {mode}."
+
+
+def open_app_entry(app):
+    if not isinstance(app, app_policy.AppEntry):
+        raise ValueError("Choose an app from your app policy.")
     phone = Phone()
-    # Resolve only the allowlisted package's launcher activity via the system intent.
+    # Resolve only the policy package's launcher activity via the system intent.
     output = phone.run(
         ["shell", "am", "start", "-a", "android.intent.action.MAIN",
-         "-c", "android.intent.category.LAUNCHER", "-p", package], serial=phone.device(),
+         "-c", "android.intent.category.LAUNCHER", "-p", app.package], serial=phone.device(),
     )
     if b"Error:" in output:
         raise AdbError("The app does not have an available launcher activity.")
-    return "Opened the allowlisted app on Android."
+    return f"Opened {app.name} on Android."
+
+
+def phone_open_app(app):
+    return open_app_entry(app_policy.resolve_phone(app))
 
 
 def phone_open_url(url):
