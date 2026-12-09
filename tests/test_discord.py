@@ -90,6 +90,23 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             await bot.slash_reset(interaction(channel, user))
             self.assertEqual(len(bot.history), 0 if user is OWNER else 2)
 
+    async def test_dm_turn_holds_the_latest_owner_message(self):
+        from gwen import owner_turn
+
+        seen = []
+
+        class Brain:
+            def generate(self, history, tools, system, on_text):
+                seen.append(owner_turn.current().message)
+                return Message("assistant", (Text("Done."),))
+
+        bot = self.build_bot(lambda notice: Brain())
+        channel = Channel()
+        await bot.on_message(event(channel, "Tell Mukesh secret-test-token hi"))
+        await bot.on_message(event(channel, "second message"))
+        self.assertEqual(seen, ["Tell Mukesh [redacted] hi", "second message"])
+        self.assertIsNone(owner_turn.current())
+
     async def test_button_only_accepts_owner_and_first_press_resolves(self):
         bot = self.build_bot()
         channel = Channel()
@@ -248,6 +265,29 @@ class AppPolicyCommandTests(unittest.IsolatedAsyncioTestCase):
         await self.bot.on_message(event(channel, "/apps"))
         self.assertIn("Phone apps:", "".join(channel.sent))
         self.assertEqual(app_policy.policy_path().read_bytes(), before)
+
+    async def test_apps_missing_is_owner_only_and_read_only(self):
+        from gwen import app_policy
+
+        app_policy.install_defaults()
+        before = app_policy.policy_path().read_bytes()
+        channel = Channel()
+        with patch("gwen.phone.launchable_packages", return_value=["com.whatsapp", "com.example.newapp"]) as listed:
+            with self.assertLogs("tests.discord"):
+                await self.bot.on_message(event(channel, "/apps missing", author=STRANGER))
+                await self.bot.slash_apps(interaction(channel, STRANGER), "missing")
+            listed.assert_not_called()
+            await self.bot.on_message(event(channel, "/apps  Missing"))
+            owner = interaction(channel, OWNER)
+            await self.bot.slash_apps(owner, "missing")
+        text = "".join(channel.sent)
+        self.assertIn("com.example.newapp (unlisted: auto)", text)
+        self.assertNotIn("com.whatsapp", text)
+        self.assertIn("com.example.newapp", owner.followup.send.await_args.args[0])
+        self.assertEqual(app_policy.policy_path().read_bytes(), before)
+        with patch("gwen.phone.launchable_packages", side_effect=ValueError("No authorized Android phone is connected.")):
+            await self.bot.on_message(event(channel, "/apps missing"))
+        self.assertIn("Could not list the phone's apps. No authorized", channel.sent[-1])
 
     async def test_invalid_policy_warns_owner_once(self):
         from gwen import app_policy

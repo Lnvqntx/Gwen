@@ -75,7 +75,13 @@ class ResolutionTests(PolicyCase):
             for entry in section:
                 self.assertFalse(entry.sensitive and entry.open == "auto", entry.name)
         groups = app_policy.groups(policy.phone)
-        self.assertEqual((len(groups["auto"]), len(groups["ask"]), len(groups["blocked"])), (63, 13, 20))
+        self.assertEqual((len(groups["auto"]), len(groups["ask"]), len(groups["blocked"])), (76, 0, 20))
+        self.assertTrue(policy.quiet_mode)
+        self.assertEqual(policy.unlisted_apps, "auto")
+        for name in ("STT Customer", "GSM Customer", "Gallibite", "Gallibite Rider", "Gallibite Vendor", "OnePlus Store",
+                     "OnePlus Community", "Theme Store", "Relax", "Zen Mode", "HeyTap Browser", "HeyTap Cloud",
+                     "Opinion Rewards"):
+            self.assertTrue(app_policy.match(policy.phone, name).auto, name)
         mac = app_policy.groups(policy.mac)
         self.assertEqual({entry.target for entry in mac["blocked"]},
                          {"Terminal", "System Preferences", "Keychain Access", "Activity Monitor"})
@@ -115,6 +121,7 @@ class OpenApprovalTests(PolicyCase):
         ])
 
     def test_ask_sensitive_and_unknown_apps_require_approval(self):
+        self.write_policy(self.custom_policy(**{"com.oneplus.brickmode": {"open": "ask"}}))
         for name, arguments in (
             ("phone_open_app", {"app": "Zen Mode"}), ("phone_open_app", {"app": "PhonePe"}),
             ("open_app", {"name": "Terminal"}), ("open_app", {"name": "Xcode"}),
@@ -258,6 +265,7 @@ class PolicyFileTests(PolicyCase):
         self.assertEqual((self.path.read_bytes(), self.path.stat().st_mtime_ns), before)
 
     def test_summary_groups_apps(self):
+        self.write_policy(self.custom_policy(**{"com.oneplus.brickmode": {"open": "ask"}}))
         text = app_policy.summary()
         auto, ask, blocked = (line for line in text.splitlines()[1:4])
         self.assertIn("WhatsApp (WA)", auto)

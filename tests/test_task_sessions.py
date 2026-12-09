@@ -1,5 +1,6 @@
 import logging
 import unittest
+import unittest.mock
 from dataclasses import FrozenInstanceError, replace
 from unittest.mock import Mock, patch
 
@@ -152,7 +153,8 @@ class TaskTypingTests(unittest.TestCase):
     def test_focused_ordinary_field_types_without_extra_approval(self):
         result, phone = self.type_in_task(snapshot(field=self.FIELD.format("")))
         self.assertFalse(result.is_error, result.content)
-        phone.run.assert_called_once_with(["shell", "input", "text", "hello%sthere"], serial="serial")
+        typed = [call for call in phone.run.call_args_list if call.args[0][:2] == ["shell", "input"]]
+        self.assertEqual(typed, [unittest.mock.call(["shell", "input", "text", "hello%sthere"], serial="serial")])
 
     def test_changed_screen_digest_is_rejected(self):
         current = snapshot(field=self.FIELD.format(""))
@@ -175,7 +177,7 @@ class TaskTypingTests(unittest.TestCase):
         result, phone = self.type_in_task(snapshot(field=self.FIELD.format("")), text="send it", confirm=confirm)
         self.assertEqual(result.content, "User declined this tool call.")
         confirm.assert_called_once()
-        phone.run.assert_not_called()
+        self.assertFalse(any(call.args[0][:2] == ["shell", "input"] for call in phone.run.call_args_list))
 
     def test_editable_field_fails_closed_without_the_current_snapshot(self):
         current = snapshot(field=self.FIELD.format(""))

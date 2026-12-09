@@ -226,10 +226,6 @@ for function, description, schema, tier, note in (
      object_schema(), Tier.AUTO, ""),
     (phone.phone_connect, "Connect to an already paired private IPv4 Android debugging endpoint.",
      object_schema(required=("address",), address="string"), Tier.CONFIRM, ""),
-    (phone.phone_open_url, "Open an HTTP or HTTPS URL on Android.",
-     object_schema(required=("url",), url="string"), Tier.CONFIRM, ""),
-    (phone.phone_media, "Send play/pause, next, previous, volume up, or volume down.",
-     object_schema(required=("action",), action="string"), Tier.CONFIRM, ""),
     (phone.phone_screenshot, "Save a screenshot in GwenWorkspace/phone.",
      object_schema(), Tier.CONFIRM, "This captures what is currently on the phone screen."),
     (phone.phone_push_file, "Copy a workspace file to Android Download/Gwen (10 MiB max).",
@@ -241,6 +237,21 @@ for function, description, schema, tier, note in (
         name=function.__name__, description=description, input_schema=schema,
         tier=tier, confirmation_note=note,
     )(function)
+
+
+# In quiet mode these run without a prompt unless a sensitive or blocked app is in front.
+registry.register(
+    name="phone_open_url", description="Open an HTTP or HTTPS URL on Android.",
+    input_schema=object_schema(required=("url",), url="string"), tier=Tier.CONFIRM,
+    prepare=hands.prepare_url, skip_confirmation=hands.quiet_call,
+)(hands.open_url)
+
+registry.register(
+    name="phone_media",
+    description="Send a media key: play, pause, next, previous, louder (volume up), or quieter (volume down).",
+    input_schema=object_schema(required=("action",), action="string"), tier=Tier.CONFIRM,
+    prepare=hands.prepare_media, skip_confirmation=hands.quiet_call,
+)(hands.media)
 
 
 registry.register(
@@ -276,7 +287,8 @@ for action, description, schema in (
     ("home", "Send Android Home.", object_schema()),
 ):
     registry.register(name=f"phone_{action}", description=description, input_schema=schema,
-                      tier=Tier.CONFIRM, prepare=partial(hands.prepare, action), audit=record_action)(hands.perform)
+                      tier=Tier.CONFIRM, prepare=partial(hands.prepare, action), audit=record_action,
+                      skip_confirmation=hands.quiet_plan)(hands.perform)
 
 
 registry.register(
@@ -291,7 +303,7 @@ registry.register(
         "required": ["goal", "allowed_apps"],
         "additionalProperties": False,
     },
-    tier=Tier.CONFIRM, prepare=task_sessions.prepare_task,
+    tier=Tier.CONFIRM, prepare=task_sessions.prepare_task, skip_confirmation=task_sessions.quiet_task,
 )(task_sessions.start_task)
 
 

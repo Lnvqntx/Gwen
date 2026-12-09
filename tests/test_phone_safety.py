@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from gwen import action_audit, hands, phone, phone_safety, task_sessions
+from gwen import action_audit, app_policy, hands, phone, phone_safety, task_sessions
 from gwen.brain.base import ToolCall
 from gwen.tools import registry
 from test_hands import PACKAGE, snapshot
@@ -34,6 +34,11 @@ class PhoneSafetyTests(unittest.TestCase):
     def test_audit_never_contains_typed_text_screen_label_or_raw_call_id(self):
         typed = "private typing"
         label = "private screen label"
+        # With quiet mode off, the ordinary typing still asks (today's behaviour).
+        policy = json.loads(app_policy.defaults_path().read_text())
+        policy["quiet_mode"] = False
+        app_policy.policy_path().parent.mkdir(mode=0o700, exist_ok=True)
+        app_policy.policy_path().write_text(json.dumps(policy))
         plan = hands.Plan(Mock(), snapshot(), "type_text", (), label, False, len(typed))
         confirm = Mock(return_value="n")
         logger = logging.getLogger("test.audit")

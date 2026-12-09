@@ -7,7 +7,7 @@ from pathlib import Path
 
 import httpx
 
-from . import app_policy
+from . import app_policy, owner_turn
 from .brain.anthropic import AnthropicBrain
 from .brain.base import Brain, BrainError, Message, Text, ToolCall
 from .brain.gemini import GeminiBrain
@@ -72,7 +72,12 @@ def run_turn(brain: Brain, history: list[Message], logger, *, on_text=None, conf
             raise BrainError("The tool limit for this reply was reached. Try a shorter request.")
         history.append(message)
         if not calls:
-            emit("".join(streamed))
+            turn = owner_turn.current()
+            if turn is not None and turn.sent:
+                # After an owner-worded send, one line names the recipient and the exact text.
+                emit("\n".join(f"Sent to {recipient}: {text}" for recipient, text in turn.sent))
+            else:
+                emit("".join(streamed))
             return
 
         # Narration before tool calls stays quiet unless one of them asks for approval: auto
@@ -134,12 +139,15 @@ def main(argv=()):
                     continue
 
                 turn_history = [*history, Message("user", (Text("Direct user request:\n" + untrusted_data(text)),))]
+                turn = owner_turn.begin(text)
                 try:
                     run_turn(brain, turn_history, logger)
                 except BrainError as exc:
                     show_notice(str(exc))
                 else:
                     history = turn_history
+                finally:
+                    owner_turn.owner_turn.reset(turn)
     except (ValueError, OSError) as exc:
         show_notice(str(exc))
         return 1
