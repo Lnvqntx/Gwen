@@ -85,6 +85,26 @@ MDNS_UNAVAILABLE = (
     "connect a USB cable, or use phone_connect with the address on the Wireless debugging screen."
 )
 UNKNOWN_DEVICE = "The device that answered is not your saved phone, so Gwen disconnected it."
+OFFLINE = "Android is offline or disconnected. Check the USB or Wi-Fi connection."
+LAUNCHER = "android.intent.category.LAUNCHER"
+
+
+def launch_command(package):
+    """The fixed `am start` launch for one policy package."""
+    return ["shell", "am", "start", "-a", "android.intent.action.MAIN", "-c", LAUNCHER, "-p", package]
+
+
+def monkey_command(package):
+    """The one allowed monkey use: a single launcher event for one policy package."""
+    return ["shell", "monkey", "-p", package, "-c", LAUNCHER, "1"]
+
+
+def check_command(args):
+    # monkey can inject arbitrary input, so only the fixed launcher fallback is allowed.
+    if "monkey" in args and not (
+        len(args) == 7 and PACKAGE.fullmatch(args[3]) and list(args) == monkey_command(args[3])
+    ):
+        raise AdbError("This adb command is not allowed.")
 
 
 class AdbError(ValueError):
@@ -187,6 +207,7 @@ class Phone:
         self.auto_reconnect = reconnect == "true"
 
     def run(self, args, *, serial=None, data=None, timeout=12):
+        check_command(args)
         if tuple(args) not in STATUS_COMMANDS:
             check_enabled()
         selector = ["-s", serial] if serial else []
@@ -203,16 +224,18 @@ class Phone:
             if b"unauthorized" in stderr:
                 raise AdbError(UNAUTHORIZED) from None
             if b"offline" in stderr or b"not found" in stderr:
-                raise AdbError("Android is offline or disconnected. Check the USB or Wi-Fi connection.") from None
+                raise AdbError(OFFLINE) from None
             raise AdbError("The Android command failed. Check the connection and requested file or app.") from None
         except OSError:
             raise AdbError("ADB could not start. Check the configured binary.") from None
         return result.stdout
 
-    def raw(self, args, *, timeout=15):
-        """Run a fixed adb host command and return (exit code, combined output) for diagnosis."""
+    def raw(self, args, *, serial=None, timeout=15):
+        """Run a fixed adb command and return (exit code, combined output) for diagnosis."""
+        check_command(args)
+        selector = ["-s", serial] if serial else []
         try:
-            result = subprocess.run([self.adb, *args], capture_output=True, timeout=timeout)
+            result = subprocess.run([self.adb, *selector, *args], capture_output=True, timeout=timeout)
         except FileNotFoundError:
             raise AdbError("ADB is missing. Set ADB_PATH to the Android platform-tools adb binary.") from None
         except subprocess.TimeoutExpired:
@@ -437,18 +460,41 @@ def prepare_open_app(app):
     return {"app": entry}, f"App: {entry.name} ({entry.package}). App policy: {mode}."
 
 
+def launch_failure(output):
+    """A fixed, sanitised reason for a failed launch. Never echoes phone output."""
+    text = output.casefold()
+    if "unauthorized" in text:
+        return UNAUTHORIZED
+    if any(word in text for word in ("offline", "device not found", "no devices", "closed")):
+        return OFFLINE
+    if any(word in text for word in ("no activities found", "monkey aborted", "unable to resolve", "does not exist")):
+        return "Android found no launcher activity for it. It may not be installed, or it may be disabled."
+    return "ADB failed while launching it."
+
+
 def open_app_entry(app):
-    if not isinstance(app, app_policy.AppEntry):
+    if not isinstance(app, app_policy.AppEntry) or not PACKAGE.fullmatch(app.package):
         raise ValueError("Choose an app from your app policy.")
+    failed = f"Could not open {app.name} ({app.package}):"
+    check_enabled()
     phone = Phone()
+    try:
+        serial = phone.device()
+    except AdbError as exc:
+        raise AdbError(f"{failed} the phone is not reachable. {exc}") from None
     # Resolve only the policy package's launcher activity via the system intent.
-    output = phone.run(
-        ["shell", "am", "start", "-a", "android.intent.action.MAIN",
-         "-c", "android.intent.category.LAUNCHER", "-p", app.package], serial=phone.device(),
-    )
-    if b"Error:" in output:
-        raise AdbError("The app does not have an available launcher activity.")
-    return f"Opened {app.name} on Android."
+    code, output = phone.raw(launch_command(app.package), serial=serial)
+    if code == 0 and "error" not in output.casefold():
+        return f"Opened {app.name}."
+    if code != 0 and launch_failure(output) in (UNAUTHORIZED, OFFLINE):
+        raise AdbError(f"{failed} {launch_failure(output)}")
+    # Some apps (Instagram, for one) cannot be resolved by `am start -p`; monkey finds their launcher.
+    check_enabled()
+    code, output = phone.raw(monkey_command(app.package), serial=serial)
+    folded = output.casefold()
+    if code == 0 and "events injected: 1" in folded and "aborted" not in folded and "error" not in folded:
+        return f"Opened {app.name}."
+    raise AdbError(f"{failed} {launch_failure(output)}")
 
 
 def phone_open_app(app):

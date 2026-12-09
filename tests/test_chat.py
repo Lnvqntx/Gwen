@@ -84,12 +84,14 @@ class GeminiTests(unittest.TestCase):
         history = [Message("user", (Text("Use the tools."),))]
         with (
             patch("gwen.__main__.registry", tools),
-            patch.object(tools, "_approved", return_value=True) as approval,
             redirect_stdout(io.StringIO()) as output,
         ):
-            run_turn(self.brain(handler), history, logging.getLogger("tests.chat"))
+            approval = Mock(side_effect=lambda prompt: print(f"[prompt] {prompt}") or "y")
+            run_turn(self.brain(handler), history, logging.getLogger("tests.chat"), confirm=approval)
 
-        self.assertEqual(output.getvalue(), "Gwen: Checking.\nGwen: Done now.\n")
+        # Narration before a tool that asks for approval is shown right before the prompt.
+        self.assertTrue(output.getvalue().startswith("Gwen: Checking.\n[prompt] Run 'echo'"), output.getvalue())
+        self.assertTrue(output.getvalue().endswith("\nGwen: Done now.\n"))
         self.assertEqual(function.call_args_list, [call(word="yes"), call(word="again")])
         self.assertEqual(approval.call_count, 2)
         blocked.assert_not_called()

@@ -205,6 +205,12 @@ When reconnecting fails, Gwen says why:
 
 Send `/apps` in the owner DM to see the apps grouped as open-without-asking, ask-first, and sensitive. The command only reads the file.
 
+### Quiet actions and launch fallback
+
+Actions that need no approval (read-only tools, and app opens the policy marks `auto`) run quietly: Gwen does not send any "I'm going to…" message first, in Discord or the terminal. You get one short reply afterwards, such as "Opened Spotify." Gwen only explains before an action when it is about to ask for your approval.
+
+To open an Android app, Gwen first runs `am start` with the app's launcher intent. If Android reports an error (for example, Instagram's launcher cannot be resolved by `am start -p`), Gwen retries once with `monkey -p <package> -c android.intent.category.LAUNCHER 1`. That exact single-event form is the only `monkey` command Gwen allows. When an open still fails, the tool result states the actual reason (the app is not in your policy, it has no launcher activity, the phone is offline or unauthorized, or adb failed), so Gwen can tell you what really went wrong.
+
 ## Discord file transfer
 
 Send attachments in the owner DM to save them under `~/GwenWorkspace/inbox/`. Gwen sanitizes names, preserves existing files, and replies with the saved name and byte count. Files up to 10 MiB are accepted. Gwen does not open them, pass their contents to the model, or process a message caption in the same turn.

@@ -49,38 +49,42 @@ def run_turn(brain: Brain, history: list[Message], logger, *, on_text=None, conf
     except (sqlite3.Error, OSError):
         logger.info("Stored memory unavailable")
         system_prompt = SYSTEM_PROMPT
+
+    def emit(text):
+        # Show a finished piece of Gwen's text in the terminal or hand it to the chat sender.
+        text = text.strip()
+        if not text:
+            return
+        if on_text is None:
+            print(f"Gwen: {text}", flush=True)
+        else:
+            on_text(text)
+            on_text("\n")
+
+    ask = confirm if confirm is not None else (lambda prompt: input(prompt))
     for round_number in range(MAX_TOOL_ROUNDS + 1):
         tools = registry.definitions() if round_number < MAX_TOOL_ROUNDS else []
-        started_text = False
-
-        def print_text(text):
-            nonlocal started_text
-            if on_text is not None:
-                on_text(text)
-            else:
-                if not started_text:
-                    print("Gwen: ", end="", flush=True)
-                print(text, end="", flush=True)
-            started_text = True
-
-        try:
-            message = brain.generate(history, tools, system_prompt, print_text)
-        finally:
-            if started_text:
-                if on_text is None:
-                    print()
-                else:
-                    on_text("\n")
+        streamed = []
+        message = brain.generate(history, tools, system_prompt, streamed.append)
 
         calls = [part for part in message.parts if isinstance(part, ToolCall)]
         if calls and not tools:
             raise BrainError("The tool limit for this reply was reached. Try a shorter request.")
         history.append(message)
         if not calls:
+            emit("".join(streamed))
             return
 
-        options = {} if confirm is None else {"confirm": confirm}
-        results = tuple(registry.execute(call, logger, **options) for call in calls)
+        # Narration before tool calls stays quiet unless one of them asks for approval: auto
+        # tools (and policy-approved app opens) just run, and the final reply says what happened.
+        narration = ["".join(streamed)]
+
+        def confirm_with_narration(prompt):
+            if narration:
+                emit(narration.pop())
+            return ask(prompt)
+
+        results = tuple(registry.execute(call, logger, confirm=confirm_with_narration) for call in calls)
         history.append(Message("user", results))
 
 
