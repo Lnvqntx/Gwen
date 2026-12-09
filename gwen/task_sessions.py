@@ -190,7 +190,9 @@ class TaskManager:
                     counts[(snapshot.package, snapshot.digest)] -= 1
                     continue
                 steps += 1
-                send(f"Step {steps}/{spec.max_steps}: {step_caption(call.name, call.arguments)}.")
+                if not spec.quiet:
+                    # A quiet task (no card) also skips per-step updates; errors and the summary still go out.
+                    send(f"Step {steps}/{spec.max_steps}: {step_caption(call.name, call.arguments)}.")
             else:
                 reason = "Step budget used."
         except BrainError as exc:

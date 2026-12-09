@@ -103,6 +103,8 @@ Run the offline tests from the Gwen folder. They use the standard library's `uni
 uv run --locked --extra discord python -m unittest discover -s tests -v
 ```
 
+Quiet mode, owner-worded sends and quiet replies are covered by `tests/test_quiet_mode.py`, `tests/test_owner_worded.py` and `tests/test_quiet_replies.py`.
+
 For a Mac smoke test, start Gwen and ask it to use `get_system_info`. Then ask it to open Calculator, check the exact tool and arguments in the prompt, and type `n` to verify that it does not open. Repeat with `y` to verify that it does. Check `gwen-tools.log` for the outcomes.
 
 ## Start Gwen automatically at login
@@ -203,6 +205,8 @@ When reconnecting fails, Gwen says why:
 
 ```json
 {
+  "quiet_mode": true,
+  "unlisted_apps": "auto",
   "phone": [
     {"name": "WhatsApp", "aliases": ["WA"], "package": "com.whatsapp", "open": "auto", "sensitive": false}
   ],
@@ -217,7 +221,22 @@ When reconnecting fails, Gwen says why:
 - `"sensitive": true` always asks before opening, and blocks screen descriptions, screenshots, UI reads, taps, typing, and task use while that app is in front. This is in addition to the lists in `gwen/sensitive_apps.json`.
 - If the file is invalid, Gwen DMs you a warning, asks before opening every app, and applies the bundled sensitive list until you fix it.
 
-Send `/apps` in the owner DM to see the apps grouped as open-without-asking, ask-first, and sensitive. The command only reads the file.
+Send `/apps` in the owner DM to see the apps grouped as open-without-asking, ask-first, and sensitive. Send `/apps missing` to list launchable phone apps that are not in the policy yet, so you can add them by hand with a friendly name. Both commands only read; they never write the file.
+
+### Quiet mode
+
+With `"quiet_mode": true` (the default, a top-level key in `~/.gwen/app_policy.json`), your own command is the approval. Gwen acts without an Approve/Deny card or an "I'm going to…" message, and replies with one short line afterwards.
+
+- `phone_home`, `phone_back`, `phone_media` and `phone_open_url` (HTTP/HTTPS) run quietly whatever app is in front, unless a sensitive or blocked app is: then they ask (media, URL) or refuse (Home, Back) as before.
+- Taps, swipes and typing run quietly in apps marked `"open": "auto"` and not sensitive. On the phone's default home launcher only taps and swipes do; typing there always asks. Gwen finds the launcher once per session with the fixed `cmd package resolve-activity … android.intent.category.HOME` query.
+- Apps not in the policy (a newly installed app, say) count as `auto` for taps, swipes and typing, unless the package name matches a sensitive keyword (bank, pay, wallet, upi, authenticator, otp, keepass, bitwarden, 1password, lastpass) or the action blocklist (installer, dialer, contacts, telecom, mms, messaging). Set `"unlisted_apps": "ask"` to make them ask instead.
+- These words always ask: pay, purchase, buy, order, checkout, transfer, delete, remove, erase, reset, install, uninstall, grant, allow, sign out, log out, call, dial, submit, confirm, post, publish, tweet, share.
+- **send, reply, comment** run quietly only when the text Gwen typed appears word for word in your latest message (case and spacing aside), a name from that message matches the chat Gwen tapped or the open chat's title, and both happened in this turn in the same auto app. "Tell Mukesh I'm on my way" sends and replies "Sent to Mukesh: I'm on my way." A vague "text him", text Gwen wrote itself, or a recipient picked from the screen asks first. The audit log keeps the action, a hashed label reference and the text length, never the text.
+- `start_task` skips its card when every app is auto and the goal has no risky word; such tasks also skip per-step updates. The 10-step default (15 maximum), five-minute limit and hard stops are unchanged.
+- `phone_media` accepts play, pause, toggle, next, skip, previous, back, louder and quieter.
+- `/stop`, `/panic`, `/resume`, the audit log and the kill switch work as before. Password, OTP, PIN and card fields, long digit sequences and stale screens are still refused.
+
+Set `"quiet_mode": false` to get a prompt for every phone action again. Only your hand edit changes either key; no tool can. An invalid file turns quiet mode off.
 
 ### Quiet actions and launch fallback
 
@@ -248,7 +267,7 @@ For a smoke test, open a non-sensitive app and request its foreground name, then
 
 ## Hands on Android
 
-Outside a task, each Hands action requires its own tier-2 confirmation. Use the owner DM or terminal with your authorized Android device connected.
+Outside a task, each Hands action requires its own tier-2 confirmation, except what [quiet mode](#quiet-mode) lets run. Use the owner DM or terminal with your authorized Android device connected.
 
 | Action | What Gwen can do |
 | --- | --- |
