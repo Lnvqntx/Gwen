@@ -84,7 +84,12 @@ MDNS_UNAVAILABLE = (
     "No phone is connected and ADB's network discovery (mDNS) is unavailable. Update platform-tools, "
     "connect a USB cable, or use phone_connect with the address on the Wireless debugging screen."
 )
-UNKNOWN_DEVICE = "The device that answered is not your saved phone, so Gwen disconnected it."
+NOT_FOUND_CONFIGURED = (
+    "The phone in PHONE_SERIAL is not connected and Gwen could not find it on the network (mDNS). "
+    "Check that the phone is awake, Developer options → Wireless debugging is on, and the Mac and phone "
+    "are on the same Wi-Fi. Or connect a USB cable."
+)
+UNKNOWN_DEVICE = "The device that answered is not your phone, so Gwen disconnected it."
 OFFLINE = "Android is offline or disconnected. Check the USB or Wi-Fi connection."
 LAUNCHER = "android.intent.category.LAUNCHER"
 
@@ -105,6 +110,31 @@ def check_command(args):
         len(args) == 7 and PACKAGE.fullmatch(args[3]) and list(args) == monkey_command(args[3])
     ):
         raise AdbError("This adb command is not allowed.")
+
+
+# PHONE_SERIAL (normalized) -> the private ip:port Gwen connected for it in this process.
+recovered = {}
+
+
+def transport_key(serial):
+    """adb may list an mDNS transport with or without a trailing dot."""
+    return serial.removesuffix(".") if MDNS_TRANSPORT.fullmatch(serial) else serial
+
+
+def mdns_hardware(serial):
+    """The hardware serial in an adb-<serial>-<suffix>._adb-tls-connect._tcp name, or None."""
+    transport = MDNS_TRANSPORT.fullmatch(serial)
+    hardware = transport[1][4:].rpartition("-")[0] if transport else ""
+    return hardware if SERIAL.fullmatch(hardware) and not ADDRESS.fullmatch(hardware) else None
+
+
+def configured_hardware(serial):
+    """The hardware serial that PHONE_SERIAL names, or None for an ip:port."""
+    if ADDRESS.fullmatch(serial):
+        return None
+    if MDNS_TRANSPORT.fullmatch(serial):
+        return mdns_hardware(serial)
+    return serial
 
 
 class AdbError(ValueError):
@@ -265,14 +295,7 @@ class Phone:
 
     def select(self, devices):
         if self.serial:
-            state = devices.get(self.serial)
-            if state == "device":
-                return self.serial
-            if state == "unauthorized":
-                raise AdbError(UNAUTHORIZED)
-            if state == "offline":
-                raise NoDevice("Android is offline. Reconnect it and try again.")
-            raise NoDevice("No authorized Android phone is connected.")
+            return self.select_configured(devices)
         ready = sorted(serial for serial, state in devices.items() if state == "device")
         if not ready:
             if "unauthorized" in devices.values():
@@ -288,50 +311,106 @@ class Phone:
             raise AdbError("Multiple Android devices found. Set PHONE_SERIAL in .env.")
         return next((serial for serial in ready if not is_wireless(serial)), ready[0])
 
+    def select_configured(self, devices):
+        """Use PHONE_SERIAL, or another transport proven to be the same phone. Never another device."""
+        wanted = transport_key(self.serial)
+        listed = {transport_key(serial): (serial, state) for serial, state in devices.items()}
+        serial, state = listed.get(wanted, (None, None))
+        if state == "device":
+            return serial
+        hardware = configured_hardware(self.serial)
+        if hardware is not None:
+            # The same phone over USB (its serial is the hardware serial) or over another Wi-Fi
+            # transport. Wireless candidates are checked with ro.serialno before use.
+            usb = [s for s, st in devices.items() if st == "device" and s == hardware]
+            wireless = [
+                s for s, st in devices.items() if st == "device" and s != serial and (
+                    s == recovered.get(wanted) or mdns_hardware(s) == hardware
+                )
+            ]
+            if usb:
+                return usb[0]
+            for candidate in wireless:
+                try:
+                    if self.hardware_serial(candidate) == hardware:
+                        return candidate
+                except AdbError:
+                    continue
+        # Recovery runs only when the configured serial is missing, not when adb lists it in another state.
+        if state == "unauthorized":
+            raise AdbError(UNAUTHORIZED)
+        if state is not None:
+            raise AdbError("Android is offline. Reconnect it and try again.")
+        raise NoDevice("The phone in PHONE_SERIAL is not connected.")
+
     def device(self):
         try:
             serial = self.select(self.devices())
         except NoDevice:
-            identity = load_identity()
-            if self.serial or not self.auto_reconnect or identity is None or is_panicked():
+            if not self.auto_reconnect or is_panicked():
                 raise
-            self.reconnect(identity)
+            if self.serial:
+                self.recover_configured()
+            else:
+                identity = load_identity()
+                if identity is None:
+                    raise
+                self.reconnect(identity)
             serial = self.select(self.devices())
         self.remember(serial)
         return serial
 
+    def recover_configured(self):
+        """One quiet recovery for PHONE_SERIAL: find its mDNS service and adb connect it. Never pairs."""
+        wanted = transport_key(self.serial)
+        instance = MDNS_TRANSPORT.fullmatch(wanted)
+        hardware = configured_hardware(self.serial)
+        address = private_endpoint(self.serial)
+        if hardware is None and address is None:
+            # Without a hardware serial to verify against, only a configured private ip:port may connect.
+            raise NoDevice("The phone in PHONE_SERIAL is not connected, and Gwen cannot verify that name to reconnect.")
+
+        def matches(name, endpoint):
+            if instance:
+                return name.casefold() == instance[1].casefold()
+            if address:
+                return private_endpoint(endpoint) == address
+            return name.startswith(f"adb-{hardware}-")
+
+        endpoint = self.recover(matches, hardware, NOT_FOUND_CONFIGURED)
+        recovered[wanted] = endpoint
+        return endpoint
+
     def reconnect(self, identity):
         """Reconnect over Wi-Fi to the saved phone only. Pairing stays manual."""
+        prefix = f"adb-{identity['serial']}-"
+        return self.recover(
+            lambda name, endpoint: name == identity["mdns"] or name.startswith(prefix), identity["serial"], NOT_FOUND,
+        )
+
+    def recover(self, matches, hardware, not_found):
         code, output = self.raw(["mdns", "services"])
         if code != 0:
             raise AdbError(MDNS_UNAVAILABLE)
-        prefix = f"adb-{identity['serial']}-"
-        addresses = [
-            address for instance, address in parse_mdns(output)
-            if instance == identity["mdns"] or instance.startswith(prefix)
-        ]
+        addresses = [address for name, address in parse_mdns(output) if matches(name, address)]
         if not addresses:
-            raise AdbError(NOT_FOUND)
+            raise AdbError(not_found)
         endpoints = [endpoint for endpoint in dict.fromkeys(map(private_endpoint, addresses)) if endpoint]
         if not endpoints:
             raise AdbError(PUBLIC_NETWORK)
-        error = None
-        for endpoint in endpoints:
-            try:
-                self.connect(endpoint)
-            except AdbError as exc:
-                error = exc
-                continue
-            try:
-                verified = self.hardware_serial(endpoint) == identity["serial"]
-            except AdbError as exc:
-                verified, error = False, AdbError(AUTH_EXPIRED if "unauthorized" in str(exc) else str(exc))
-            else:
-                error = None if verified else AdbError(UNKNOWN_DEVICE)
-            if verified:
-                return endpoint
-            self.raw(["disconnect", endpoint])
-            raise error
+        # One attempt: the first private endpoint advertised for this phone.
+        endpoint = endpoints[0]
+        self.connect(endpoint)
+        try:
+            # A configured ip:port has no hardware serial to check; the address itself is what was configured.
+            verified = hardware is None or self.hardware_serial(endpoint) == hardware
+        except AdbError as exc:
+            verified, error = False, AdbError(AUTH_EXPIRED if "unauthorized" in str(exc) else str(exc))
+        else:
+            error = AdbError(UNKNOWN_DEVICE)
+        if verified:
+            return endpoint
+        self.raw(["disconnect", endpoint])
         raise error
 
     def remember(self, serial):
@@ -341,7 +420,7 @@ class Phone:
         try:
             transport = MDNS_TRANSPORT.fullmatch(serial)
             if transport:
-                hardware, mdns = transport[1][4:].rpartition("-")[0], transport[1]
+                hardware, mdns = mdns_hardware(serial), transport[1]
             elif ADDRESS.fullmatch(serial):
                 hardware, mdns = self.hardware_serial(serial), None
             else:

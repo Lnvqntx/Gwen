@@ -171,13 +171,27 @@ Pairing is always manual and done by you, once per Mac:
 3. Connect once: back on the main Wireless debugging screen, note the **IP address & Port** (it differs from the pairing port) and run `~/platform-tools/adb connect 192.168.1.20:41234`, ask Gwen to use `phone_connect` with it, or just plug in a USB cable once.
 4. Optional but recommended: turn on **Developer options → Disable adb authorization timeout**. Otherwise Android forgets this Mac after about seven days without a connection and you must approve or pair again.
 
-After the first successful, authorized connection (USB or Wi-Fi), Gwen saves that phone's identity (its serial number and, over Wi-Fi, its mDNS service name) in `~/.gwen/phone.json`. Later, when no phone is connected and a phone tool runs, Gwen asks `adb mdns services` for that phone's current address, accepts only a private IPv4 address, runs `adb connect` without asking, checks that the device that answered has the saved serial number, and then retries the tool. Gwen never connects to any other device on its own and disconnects a device that answers with a different identity. Auto-reconnect is skipped while `/panic` is engaged, when `PHONE_SERIAL` is set, or when `PHONE_AUTO_RECONNECT=false`. To switch to a different phone, delete `~/.gwen/phone.json` and connect the new phone once.
+#### Using the mDNS service name as `PHONE_SERIAL`
 
-If the same phone is connected over USB and Wi-Fi at the same time, Gwen uses USB and passes `-s` to every command, so you don't see a "multiple devices" error. Two different phones still need `PHONE_SERIAL`. In the owner DM, `/status` shows whether the phone is connected over USB or Wi-Fi and its battery.
+Once the phone is paired, the simplest setup is to put its wireless adb service name in `.env`. Run `~/platform-tools/adb mdns services` (or `adb devices` while it is connected over Wi-Fi) and copy the name from the `_adb-tls-connect._tcp` line:
+
+```
+PHONE_SERIAL=adb-c5715b11-IVnyCA._adb-tls-connect._tcp
+```
+
+The name stays the same when the phone's IP address or port changes. Gwen passes it to every command with `-s` and accepts it with or without a trailing dot. `PHONE_SERIAL` can also be a USB serial or a fixed private `ip:port`.
+
+If the configured phone is missing from `adb devices` when a phone tool runs, Gwen tries one quiet recovery before failing. It runs `adb mdns services`, and if your configured service name appears there with a private IPv4 address, it runs `adb connect` to that `ip:port`. Then it checks that the device which answered reports the hardware serial inside the name (`c5715b11` above), and retries. It never connects to a device advertising any other name. If the device that answers has a different identity, Gwen disconnects it. Gwen never runs `adb pair`. If the same phone is also plugged in over USB, Gwen recognises its USB serial and uses it, so a cable always works.
+
+If `PHONE_SERIAL` is blank, then after the first successful, authorized connection (USB or Wi-Fi) Gwen saves that phone's identity (its serial number and, over Wi-Fi, its mDNS service name) in `~/.gwen/phone.json`. Later, when no phone is connected, it reconnects to that saved phone the same way. To switch phones, delete `~/.gwen/phone.json` and connect the new phone once.
+
+Recovery is skipped while `/panic` is engaged, when `PHONE_AUTO_RECONNECT=false`, and when the phone is listed but offline or unauthorized.
+
+If the same phone is connected over USB and Wi-Fi at the same time, Gwen never fails with "multiple devices". It uses `PHONE_SERIAL` when that is set. Otherwise it prefers USB, and it always passes `-s`. Two different phones without `PHONE_SERIAL` still need you to set it. In the owner DM, `/status` shows whether the phone is connected over USB or Wi-Fi, and its battery.
 
 When reconnecting fails, Gwen says why:
 
-- **Could not find your saved phone (mDNS):** the phone is asleep, Wireless debugging is off, or the phone is on another network. Wake it and check Wireless debugging.
+- **Could not find your phone on the network (mDNS):** the phone is asleep, Wireless debugging is off, or the phone is on another network. Wake it and check Wireless debugging.
 - **Refused the connection:** Wireless debugging is off or restarting. Turn it on again.
 - **Could not be reached / non-private address:** the phone is on a different network, such as mobile data or another Wi-Fi. Join the same Wi-Fi as the Mac.
 - **Authorization expired:** approve the prompt on the phone or pair again, and consider turning on **Disable adb authorization timeout**.
