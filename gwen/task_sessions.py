@@ -31,6 +31,8 @@ class TaskSpec:
     goal: str
     apps: tuple[str, ...]
     max_steps: int
+    # Set only by prepare_task: every app is policy auto, quiet mode is on, and the goal has no risky word.
+    quiet: bool = False
 
 
 @dataclass(frozen=True)
@@ -67,7 +69,8 @@ def prepare_task(goal, allowed_apps, max_steps=10):
     apps = tuple(dict.fromkeys(entry.package for entry in entries))
     for package in apps:
         hands.permits_actions(package)
-    spec = TaskSpec(goal, apps, max_steps)
+    quiet = policy.quiet_mode and all(entry.auto for entry in entries) and not hands.sensitive(goal)
+    spec = TaskSpec(goal, apps, max_steps, quiet)
     words = ", ".join(blocklist("sensitive_words"))
     preview = (
         f"Approved packages: {', '.join(apps)}. Step budget: {max_steps}. Time limit: 5 minutes. "
@@ -76,6 +79,11 @@ def prepare_task(goal, allowed_apps, max_steps=10):
         f"{words}."
     )
     return {"spec": spec}, preview
+
+
+def quiet_task(prepared):
+    spec = prepared.get("spec")
+    return isinstance(spec, TaskSpec) and spec.quiet is True
 
 
 def start_task(spec):

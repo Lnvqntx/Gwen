@@ -25,6 +25,12 @@ MEDIA_KEYS = {
     "previous": "KEYCODE_MEDIA_PREVIOUS", "volume up": "KEYCODE_VOLUME_UP",
     "volume down": "KEYCODE_VOLUME_DOWN",
 }
+# Friendly words the owner (or the model) may use for a media key.
+MEDIA_ALIASES = {
+    "play": "play/pause", "pause": "play/pause", "toggle": "play/pause", "play/pause": "play/pause",
+    "play pause": "play/pause", "next": "next", "skip": "next", "previous": "previous", "back": "previous",
+    "louder": "volume up", "volume up": "volume up", "quieter": "volume down", "volume down": "volume down",
+}
 PHONE_DIR = "/sdcard/Download/Gwen"
 PHONE_DIR_CHECK = "test -d /sdcard/Download && test ! -L /sdcard/Download"
 PUSH_SCRIPT = (
@@ -104,11 +110,25 @@ def monkey_command(package):
     return ["shell", "monkey", "-p", package, "-c", LAUNCHER, "1"]
 
 
+# Fixed, read-only package queries. No argument of either comes from the model or the screen.
+HOME_COMMAND = [
+    "shell", "cmd", "package", "resolve-activity", "--brief",
+    "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME",
+]
+LAUNCHABLE_COMMAND = [
+    "shell", "cmd", "package", "query-activities", "--brief",
+    "-a", "android.intent.action.MAIN", "-c", LAUNCHER,
+]
+
+
 def check_command(args):
     # monkey can inject arbitrary input, so only the fixed launcher fallback is allowed.
     if "monkey" in args and not (
         len(args) == 7 and PACKAGE.fullmatch(args[3]) and list(args) == monkey_command(args[3])
     ):
+        raise AdbError("This adb command is not allowed.")
+    # `cmd package` can change state; only the two fixed queries above are allowed.
+    if "cmd" in args and list(args) not in (HOME_COMMAND, LAUNCHABLE_COMMAND):
         raise AdbError("This adb command is not allowed.")
 
 
@@ -593,12 +613,47 @@ def phone_open_url(url):
     return "Opened the URL on Android."
 
 
+def media_action(action):
+    """Normalise a media alias (play, skip, louder...) to one of MEDIA_KEYS."""
+    folded = " ".join(action.casefold().split()) if isinstance(action, str) else ""
+    if folded not in MEDIA_ALIASES:
+        raise ValueError(
+            "Unknown media action. Use play, pause, toggle, next, skip, previous, back, louder, quieter, "
+            "volume up, or volume down."
+        )
+    return MEDIA_ALIASES[folded]
+
+
 def phone_media(action):
-    if not isinstance(action, str) or action not in MEDIA_KEYS:
-        raise ValueError("Choose play/pause, next, previous, volume up, or volume down.")
+    action = media_action(action)
     phone = Phone()
     phone.run(["shell", "input", "keyevent", MEDIA_KEYS[action]], serial=phone.device())
-    return "Sent the media key to Android."
+    return f"Sent {action} to Android."
+
+
+def home_launcher(phone, serial):
+    """The default home launcher package, or None. Runs only the fixed HOME_COMMAND."""
+    output = phone.run(HOME_COMMAND, serial=serial)
+    if not isinstance(output, bytes):
+        return None
+    lines = [line.strip() for line in output.decode(errors="replace").splitlines() if line.strip()]
+    package, _, activity = (lines[-1] if lines else "").partition("/")
+    # "android/...ResolverActivity" means no default launcher is chosen.
+    if not activity or package == "android" or not PACKAGE.fullmatch(package):
+        return None
+    return package
+
+
+def launchable_packages():
+    """Packages with a launcher activity (read-only fixed query)."""
+    phone = Phone()
+    output = phone.run(LAUNCHABLE_COMMAND, serial=phone.device(), timeout=20)
+    packages = set()
+    for line in output.decode(errors="replace").splitlines():
+        package, _, activity = line.strip().partition("/")
+        if activity and PACKAGE.fullmatch(package):
+            packages.add(package)
+    return sorted(packages)
 
 
 def phone_screenshot():

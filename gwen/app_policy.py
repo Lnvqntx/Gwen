@@ -19,6 +19,8 @@ MAX_POLICY_BYTES = 256 * 1024
 MIN_PARTIAL = 3
 SECTIONS = {"phone": "package", "mac": "app"}
 ENTRY_KEYS = {"name", "aliases", "open", "sensitive"}
+# Top-level owner switches. Only the owner's hand edit of the file can change them.
+OPTIONS = {"version", "quiet_mode", "unlisted_apps"}
 
 
 @dataclass(frozen=True)
@@ -47,6 +49,14 @@ class Policy:
     phone: tuple[AppEntry, ...]
     mac: tuple[AppEntry, ...]
     warning: str = ""
+    # quiet_mode: the owner's own command is the approval for low-risk phone actions.
+    quiet_mode: bool = True
+    # How phone apps missing from the policy are treated for taps, swipes and typing.
+    unlisted_apps: str = "auto"
+
+    def phone_entry(self, package):
+        folded = package.casefold()
+        return next((entry for entry in self.phone if entry.target.casefold() == folded), None)
 
 
 class PolicyError(ValueError):
@@ -82,8 +92,14 @@ def parse(data):
         document = json.loads(data.decode("utf-8"))
     except (UnicodeError, ValueError):
         raise PolicyError("it is not valid UTF-8 JSON") from None
-    if not isinstance(document, dict) or not set(SECTIONS) <= set(document) or not set(document) <= {*SECTIONS, "version"}:
+    if not isinstance(document, dict) or not set(SECTIONS) <= set(document) or not set(document) <= {*SECTIONS, *OPTIONS}:
         raise PolicyError('it needs exactly a "phone" list and a "mac" list')
+    quiet_mode = document.get("quiet_mode", True)
+    unlisted_apps = document.get("unlisted_apps", "auto")
+    if type(quiet_mode) is not bool:
+        raise PolicyError('"quiet_mode" must be true or false')
+    if unlisted_apps not in ("auto", "ask"):
+        raise PolicyError('"unlisted_apps" must be "auto" or "ask"')
     sections = {}
     for section, target_key in SECTIONS.items():
         entries = document[section]
@@ -111,7 +127,7 @@ def parse(data):
                 raise PolicyError(f'{where} needs open "auto" or "ask" and sensitive true or false')
             parsed.append(AppEntry(name.strip(), target, open_mode, sensitive, tuple(a.strip() for a in aliases)))
         sections[section] = tuple(parsed)
-    return Policy(sections["phone"], sections["mac"])
+    return Policy(sections["phone"], sections["mac"], quiet_mode=quiet_mode, unlisted_apps=unlisted_apps)
 
 
 def bundled():
@@ -154,7 +170,8 @@ def load():
     ask_only = lambda entries: tuple(
         AppEntry(entry.name, entry.target, "ask", entry.sensitive, entry.aliases) for entry in entries
     )
-    return Policy(ask_only(defaults.phone), ask_only(defaults.mac), warning)
+    # An invalid file also turns quiet mode off and makes unlisted apps ask.
+    return Policy(ask_only(defaults.phone), ask_only(defaults.mac), warning, quiet_mode=False, unlisted_apps="ask")
 
 
 def legacy_phone_apps():
@@ -228,5 +245,6 @@ def summary(policy=None):
         for group, entries in groups(getattr(policy, section)).items():
             names = ", ".join(entry.name + (f" ({', '.join(entry.aliases)})" if entry.aliases else "") for entry in entries)
             lines.append(f"- {titles[group]}: {names or 'none'}")
+    lines.append(f"Quiet mode: {'on' if policy.quiet_mode else 'off'}. Unlisted phone apps: {policy.unlisted_apps}.")
     lines.append("Edit ~/.gwen/app_policy.json by hand to change this list.")
     return "\n".join(lines)

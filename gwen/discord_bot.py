@@ -7,6 +7,7 @@ import time
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time as clock
+from typing import Literal
 
 import aiohttp
 import discord
@@ -15,7 +16,7 @@ from discord import app_commands
 from dotenv import dotenv_values
 
 from .brain.base import BrainError, Message, Text
-from . import app_policy, phone, phone_safety, storage
+from . import app_policy, hands, phone, phone_safety, storage
 from .reminder_time import clock_time, local_zone
 from .reminders import Scheduler
 from .mac import battery_info, get_system_info
@@ -165,7 +166,7 @@ class GwenDiscord(discord.Client):
             ("stop", "Stop the current phone task.", self.slash_stop),
             ("panic", "Stop the task and disable phone actions.", self.slash_panic),
             ("resume", "Re-enable phone actions.", self.slash_resume),
-            ("apps", "List the app policy (read-only).", self.slash_apps),
+            ("apps", "List the app policy, or launchable phone apps missing from it (read-only).", self.slash_apps),
         ):
             self.tree.add_command(app_commands.Command(
                 name=name, description=description, callback=callback,
@@ -205,15 +206,24 @@ class GwenDiscord(discord.Client):
     async def slash_resume(self, interaction: discord.Interaction):
         await self.slash_phone_control(interaction, "resume")
 
-    async def slash_apps(self, interaction: discord.Interaction):
+    async def slash_apps(self, interaction: discord.Interaction, show: Literal["policy", "missing"] = "policy"):
         if not self.authorized(interaction.user, interaction.channel, interaction.guild_id):
             self.log.info("ignored unauthorized Discord command")
             with suppress(discord.HTTPException):
                 await interaction.response.defer()
             return
         await interaction.response.defer(thinking=True)
-        for chunk in split_message(await self.apps_text()):
+        text = await (self.missing_apps_text() if show == "missing" else self.apps_text())
+        for chunk in split_message(text):
             await interaction.followup.send(chunk)
+
+    async def missing_apps_text(self):
+        # Read-only: lists launchable phone apps; never writes the policy file.
+        try:
+            return await asyncio.to_thread(hands.missing_apps)
+        except (OSError, ValueError) as exc:
+            self.record_error("Phone app list unavailable")
+            return f"Could not list the phone's apps. {exc}"
 
     async def apps_text(self):
         # Read-only: this never writes the policy file.
@@ -428,6 +438,9 @@ class GwenDiscord(discord.Client):
             return
         if text.casefold() == "/apps":
             await self.send_text(channel, await self.apps_text())
+            return
+        if " ".join(text.casefold().split()) == "/apps missing":
+            await self.send_text(channel, await self.missing_apps_text())
             return
         if text.casefold() == "/reset":
             await self.reset()

@@ -5,11 +5,12 @@ import time
 from contextvars import ContextVar
 from dataclasses import dataclass
 
-from . import phone_eyes
+from . import app_policy, phone_eyes
+from . import phone as android
 from .phone import Phone
 from .phone_safety import check_enabled
 from .screen_privacy import blocklist, check_android
-from .tool_data import untrusted_data
+from .tool_data import untrusted_data, web_url
 
 task_guard = ContextVar("task_guard", default=None)
 step_snapshot = ContextVar("step_snapshot", default=None)
@@ -17,6 +18,14 @@ step_applied = ContextVar("step_applied", default=None)
 TYPING = re.compile(r"[A-Za-z0-9 .,_!?\-:@+'/()]{1,200}")
 PRIVATE_FIELD = re.compile(r"otp|pin|cvv|cvc|card|password|passcode|verification.?code", re.I)
 SNAPSHOT_TTL = 30
+# These words always ask, in quiet mode or not, whatever sensitive_apps.json says.
+ALWAYS_ASK = (
+    "pay", "purchase", "buy", "order", "checkout", "transfer", "delete", "remove", "erase", "reset",
+    "install", "uninstall", "grant", "allow", "sign out", "log out", "call", "dial", "submit", "confirm",
+    "post", "publish", "tweet", "share",
+)
+# serial -> default home launcher package, detected once per process.
+launchers = {}
 
 
 def permits_actions(package=None):
@@ -31,11 +40,121 @@ def permits_actions(package=None):
             raise ValueError("Phone actions are blocked in this Android app.")
 
 
+def matched_words(words, values):
+    return {
+        word for word in words for value in values
+        if isinstance(value, str) and re.search(rf"(?<!\w){re.escape(word)}(?!\w)", value.casefold())
+    }
+
+
+def sensitive_words(*values):
+    """Every sensitive or always-ask word present in values."""
+    return matched_words((*blocklist("sensitive_words"), *ALWAYS_ASK), values)
+
+
 def sensitive(*values):
-    return any(
-        re.search(rf"(?<!\w){re.escape(word)}(?!\w)", value.casefold())
-        for word in blocklist("sensitive_words") for value in values
+    return bool(sensitive_words(*values))
+
+
+def gated_package(package):
+    """True for packages that match the sensitive or action-blocked lists."""
+    folded = package.casefold()
+    return (
+        folded in blocklist("android_packages") or any(word in folded for word in blocklist("android_keywords"))
+        or folded in blocklist("action_packages") or any(word in folded for word in blocklist("action_keywords"))
     )
+
+
+def app_mode(package, policy=None):
+    """"auto" or "ask" for taps, swipes and typing in this app. Unlisted apps follow unlisted_apps."""
+    policy = policy or app_policy.load()
+    entry = policy.phone_entry(package)
+    if entry is not None:
+        return "auto" if entry.auto else "ask"
+    if gated_package(package):
+        return "ask"
+    return policy.unlisted_apps
+
+
+def home_launcher(phone_, serial):
+    if serial not in launchers:
+        try:
+            package = android.home_launcher(phone_, serial)
+        except ValueError:
+            return None
+        if package is None:
+            return None
+        launchers[serial] = package
+    return launchers[serial]
+
+
+def quiet_mode():
+    try:
+        return app_policy.load().quiet_mode
+    except (OSError, ValueError):
+        return False
+
+
+def foreground_quiet():
+    """(quiet, package): quiet when quiet mode is on and no sensitive or blocked app is in front."""
+    if not quiet_mode():
+        return False, None
+    try:
+        check_enabled()
+        phone_ = Phone()
+        package = phone_.foreground(phone_.device())
+        check_android(package)
+    except ValueError:
+        return False, None
+    return not gated_package(package), package
+
+
+def prepare_media(action):
+    action = android.media_action(action)
+    quiet, package = foreground_quiet()
+    return {"action": action, "quiet": quiet}, f"Media key: {action}." + (f" Foreground app: {package}." if package else "")
+
+
+def media(action, quiet):
+    return android.phone_media(action)
+
+
+def prepare_url(url):
+    url = web_url(url)
+    quiet, package = foreground_quiet()
+    # A URL naming an always-ask word (checkout, pay...) still asks.
+    quiet = quiet and not sensitive(url)
+    return {"url": url, "quiet": quiet}, f"Foreground app: {package}." if package else ""
+
+
+def open_url(url, quiet):
+    return android.phone_open_url(url)
+
+
+def quiet_call(prepared):
+    return prepared.get("quiet") is True
+
+
+def quiet_plan(prepared):
+    plan = prepared.get("plan")
+    return isinstance(plan, Plan) and plan.approval in ("quiet", "owner_worded")
+
+
+def missing_apps():
+    """Launchable phone apps not in the owner's policy (read-only)."""
+    policy = app_policy.load()
+    listed = {entry.target.casefold() for entry in policy.phone}
+    missing = [package for package in android.launchable_packages() if package.casefold() not in listed]
+    if not missing:
+        return "Every launchable phone app is already in your app policy."
+    lines = ["Launchable phone apps not in your app policy:"]
+    for package in missing[:200]:
+        mode = "stays gated (sensitive or blocked)" if gated_package(package) else f"unlisted: {policy.unlisted_apps}"
+        lines.append(f"- {package} ({mode})")
+    if len(missing) > 200:
+        lines.append("[More apps omitted]")
+    lines.append('Add any of them to ~/.gwen/app_policy.json by hand with a friendly "name".')
+    return "\n".join(lines)
 
 
 def editable_field(root, package, snapshot=None):
@@ -95,6 +214,8 @@ class Plan:
     sensitive: bool
     typed_length: int = 0
     expires: float | None = None
+    # "quiet" runs without a prompt; "ask" keeps the single-step approval.
+    approval: str = "ask"
 
 
 def select_element(snapshot, text=None, index=None, snapshot_id=None, previous=None):
@@ -201,7 +322,19 @@ def prepare(action, **arguments):
         if arguments or action not in ("home", "back"):
             raise ValueError("Unsupported phone action.")
         args = ("keyevent", "KEYCODE_HOME" if action == "home" else "KEYCODE_BACK")
-    needs_approval = sensitive(*values)
+    words = sensitive_words(*values)
+    needs_approval = bool(words)
+    approval = "ask"
+    if quiet_mode() and not words:
+        if action in ("home", "back"):
+            approval = "quiet"
+        else:
+            launcher = home_launcher(phone, snapshot.serial)
+            if snapshot.package == launcher:
+                # On the home screen, taps and swipes only; typing always asks.
+                approval = "ask" if action == "type_text" else "quiet"
+            elif app_mode(snapshot.package) == "auto":
+                approval = "quiet"
     preview = f"App: {snapshot.package}. Target: {json.dumps(label, ensure_ascii=True)}."
     if needs_approval:
         preview += " This sensitive action requires individual approval."
@@ -210,7 +343,7 @@ def prepare(action, **arguments):
         if focused:
             preview += " Focused button: " + json.dumps(focused, ensure_ascii=True) + "."
     return {"plan": Plan(phone, snapshot, action, args, label, needs_approval, typed_length,
-                         previous.when + SNAPSHOT_TTL if action == "tap_index" else None)}, preview
+                         previous.when + SNAPSHOT_TTL if action == "tap_index" else None, approval)}, preview
 
 
 def perform(plan):
