@@ -86,7 +86,8 @@ class OpenApprovalTests(PolicyCase):
         super().setUp()
         self.enterContext(patch("gwen.phone.dotenv_values", return_value={"ADB_PATH": "/adb", "PHONE_SERIAL": "phone1"}))
         # gwen.phone and gwen.mac share the subprocess module, so route by executable.
-        self.adb = Mock(side_effect=lambda args, **kwargs: Mock(stdout=DEVICES if args[-1] == "devices" else b"Starting"))
+        self.adb = Mock(side_effect=lambda args, **kwargs: Mock(
+            stdout=DEVICES if args[-1] == "devices" else b"Starting", stderr=b"", returncode=0))
         self.mac = Mock(return_value=Mock(stdout=""))
         self.enterContext(patch("subprocess.run", side_effect=lambda args, **kwargs: (
             self.adb if args[0] == "/adb" else self.mac)(args, **kwargs)))

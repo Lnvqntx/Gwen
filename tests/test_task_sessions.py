@@ -161,8 +161,9 @@ class TaskTypingTests(unittest.TestCase):
         self.assertIn("screen changed", result.content)
         phone.run.assert_not_called()
 
-    def test_password_and_otp_fields_are_refused(self):
-        for attribute in ('password="true"', 'hint="Enter OTP"'):
+    def test_password_otp_and_pin_fields_are_refused(self):
+        for attribute in ('password="true"', 'hint="Enter OTP"', 'resource-id="com.discord:id/pin_entry"',
+                          'content-desc="Enter PIN"'):
             with self.subTest(attribute=attribute):
                 result, phone = self.type_in_task(snapshot(field=self.FIELD.format(attribute)))
                 self.assertTrue(result.is_error)
@@ -175,3 +176,13 @@ class TaskTypingTests(unittest.TestCase):
         self.assertEqual(result.content, "User declined this tool call.")
         confirm.assert_called_once()
         phone.run.assert_not_called()
+
+    def test_editable_field_fails_closed_without_the_current_snapshot(self):
+        current = snapshot(field=self.FIELD.format(""))
+        token = hands.step_snapshot.set(current)
+        try:
+            with self.assertRaisesRegex(ValueError, "screen changed"):
+                hands.editable_field(current.root, PACKAGE)
+            self.assertEqual(hands.editable_field(current.root, PACKAGE, current), "text field")
+        finally:
+            hands.step_snapshot.reset(token)

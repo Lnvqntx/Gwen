@@ -65,7 +65,7 @@ class FakeAdb:
         return [call[1:] for call in self.calls if call[1:1 + len(head)] == list(head)]
 
 
-class WirelessTests(unittest.TestCase):
+class WirelessCase(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch("pathlib.Path.home", return_value=self.home))
@@ -75,6 +75,8 @@ class WirelessTests(unittest.TestCase):
         self.enterContext(patch("gwen.phone.subprocess.run", side_effect=self.adb))
         phone_safety.local_panic.clear()
         self.addCleanup(phone_safety.local_panic.clear)
+        phone.recovered.clear()
+        self.addCleanup(phone.recovered.clear)
 
     def save(self, serial=OURS, mdns=None):
         phone.save_identity(serial, mdns)
@@ -82,6 +84,8 @@ class WirelessTests(unittest.TestCase):
     def identity(self):
         return json.loads(phone.identity_path().read_text())
 
+
+class WirelessTests(WirelessCase):
     def test_mdns_parsing(self):
         self.assertEqual(phone.parse_mdns(MDNS + "garbage line\nadb-x\t_other._tcp\t1.2.3.4:5\n\n"), [
             (f"adb-{OURS}-AbCdEf", HOME_WIFI), ("adb-STRANGER1-XyZ123", "192.168.1.30:5555"),
@@ -147,7 +151,7 @@ class WirelessTests(unittest.TestCase):
     def test_device_answering_with_another_identity_is_disconnected(self):
         self.save()
         self.adb.serialno = {HOME_WIFI: "IMPOSTOR"}
-        with self.assertRaisesRegex(ValueError, "not your saved phone"):
+        with self.assertRaisesRegex(ValueError, "not your phone"):
             phone.Phone().device()
         self.assertEqual(self.adb.commands("disconnect"), [["disconnect", HOME_WIFI]])
         self.assertEqual(self.adb.devices, {})
@@ -202,15 +206,15 @@ class WirelessTests(unittest.TestCase):
             phone.Phone().device()
         self.assertEqual(self.adb.commands("disconnect"), [["disconnect", HOME_WIFI]])
 
-    def test_no_reconnect_when_panicked_pinned_or_disabled(self):
+    def test_no_reconnect_when_panicked_or_disabled(self):
         self.save()
-        for setup in ("panic", "pinned", "disabled"):
-            with self.subTest(setup=setup):
-                self.settings = {"ADB_PATH": "/adb", "PHONE_SERIAL": "pinned1" if setup == "pinned" else "",
+        for setup, serial in (("panic", ""), ("disabled", ""), ("panic", OURS), ("disabled", OURS)):
+            with self.subTest(setup=setup, serial=serial):
+                self.settings = {"ADB_PATH": "/adb", "PHONE_SERIAL": serial,
                                  "PHONE_AUTO_RECONNECT": "false" if setup == "disabled" else "true"}
                 if setup == "panic":
                     phone_safety.local_panic.set()
-                self.assertRaisesRegex(ValueError, "No authorized", phone.Phone().device)
+                self.assertRaisesRegex(ValueError, "not connected|No authorized", phone.Phone().device)
                 phone_safety.local_panic.clear()
         self.assertEqual(self.adb.commands("mdns") + self.adb.commands("connect"), [])
         self.settings = {"ADB_PATH": "/adb", "PHONE_AUTO_RECONNECT": "maybe"}
@@ -222,3 +226,121 @@ class WirelessTests(unittest.TestCase):
             phone.phone_connect(HOME_WIFI)
         self.adb.connect_reply = None
         self.assertEqual(phone.phone_connect(HOME_WIFI), "ADB connected to the phone.")
+
+
+SERVICE = f"adb-{OURS}-AbCdEf._adb-tls-connect._tcp"
+
+
+class ConfiguredServiceTests(WirelessCase):
+    """PHONE_SERIAL set to the phone's adb mDNS service name."""
+
+    def setUp(self):
+        super().setUp()
+        self.settings = {"ADB_PATH": "/adb", "PHONE_SERIAL": SERVICE}
+        self.adb.serialno[SERVICE] = OURS
+
+    def test_mdns_service_name_is_a_valid_serial_and_used_with_s(self):
+        self.assertTrue(phone.SERIAL.fullmatch("adb-c5715b11-IVnyCA._adb-tls-connect._tcp"))
+        for listed in (SERVICE, SERVICE + "."):
+            with self.subTest(listed=listed):
+                self.adb.devices = {listed: "device", "emulator-5554": "device"}
+                self.assertEqual(phone.Phone().device(), listed)
+                self.assertEqual(phone.connection_mode(listed), "wifi")
+        status = phone.status()
+        self.assertIn("Wi-Fi (wifi)", status)
+        self.assertIn("Battery: 80% (charging)", status)
+        self.assertTrue(all(call[1:3] == ["-s", SERVICE + "."] for call in self.adb.calls if "shell" in call))
+        for bad in ("adb-x._adb-tls-connect._tcp; reboot", "-s", "a" * 200):
+            self.settings = {"ADB_PATH": "/adb", "PHONE_SERIAL": bad}
+            self.assertRaisesRegex(ValueError, "PHONE_SERIAL", phone.Phone)
+
+    def test_missing_service_recovers_once_through_mdns(self):
+        self.assertEqual(phone.Phone().device(), HOME_WIFI)
+        self.assertEqual(self.adb.commands("mdns"), [["mdns", "services"]])
+        self.assertEqual(self.adb.commands("connect"), [["connect", HOME_WIFI]])
+        self.assertIn(["-s", HOME_WIFI, "shell", "getprop", "ro.serialno"], [c[1:] for c in self.adb.calls])
+        self.assertEqual(self.adb.commands("pair"), [])
+        # Later calls reuse the verified endpoint without another mDNS lookup or connect.
+        self.assertEqual(phone.Phone().device(), HOME_WIFI)
+        self.assertEqual(len(self.adb.commands("mdns")), 1)
+        self.assertEqual(len(self.adb.commands("connect")), 1)
+        self.assertIn("Wi-Fi (wifi)", phone.status())
+
+    def test_other_advertised_devices_are_never_connected(self):
+        self.adb.mdns = "adb-STRANGER1-XyZ123\t_adb-tls-connect._tcp.\t192.168.1.30:5555\n"
+        with self.assertRaisesRegex(ValueError, "could not find it on the network"):
+            phone.Phone().device()
+        self.assertEqual(self.adb.commands("connect"), [])
+
+    def test_mismatching_device_is_refused_and_disconnected(self):
+        self.adb.serialno[HOME_WIFI] = "SOMEONE-ELSE"
+        with self.assertRaisesRegex(ValueError, "not your phone"):
+            phone.Phone().device()
+        self.assertEqual(self.adb.commands("disconnect"), [["disconnect", HOME_WIFI]])
+        self.assertEqual(phone.recovered, {})
+        # A stray Wi-Fi device left connected is never chosen for the configured phone.
+        self.adb.devices = {HOME_WIFI: "device", "STRANGER1": "device"}
+        self.adb.mdns = "List of discovered mdns services\n"
+        self.assertRaisesRegex(ValueError, "could not find", phone.Phone().device)
+
+    def test_public_address_is_refused(self):
+        self.adb.mdns = f"adb-{OURS}-AbCdEf\t_adb-tls-connect._tcp\t8.8.8.8:5555\n"
+        self.assertRaisesRegex(ValueError, "non-private", phone.Phone().device)
+        self.assertEqual(self.adb.commands("connect"), [])
+
+    def test_same_phone_on_usb_and_wifi_never_fails_with_multiple_devices(self):
+        self.adb.devices = {OURS: "device", SERVICE: "device"}
+        self.assertEqual(phone.Phone().device(), SERVICE)
+        # Wi-Fi went away but the cable is in: the USB serial is the same phone.
+        self.adb.devices = {OURS: "device", "OTHER123": "device"}
+        self.assertEqual(phone.Phone().device(), OURS)
+        self.assertEqual(self.adb.commands("mdns"), [])
+        # A USB serial configured while only the Wi-Fi transport is up: verified, then used.
+        self.settings = {"ADB_PATH": "/adb", "PHONE_SERIAL": OURS}
+        self.adb.devices = {SERVICE: "device", "OTHER123": "device"}
+        self.assertEqual(phone.Phone().device(), SERVICE)
+
+    def test_unconfigured_prefers_usb_and_passes_s(self):
+        self.settings = {"ADB_PATH": "/adb"}
+        self.adb.devices = {SERVICE: "device", OURS: "device"}
+        self.assertEqual(phone.Phone().device(), OURS)
+        self.assertIn("USB (usb)", phone.status())
+        self.assertTrue(all(call[1] == "-s" for call in self.adb.calls if "battery" in call))
+
+    def test_friendly_recovery_errors(self):
+        for reply, text in (
+            (f"failed to connect to '{HOME_WIFI}': Connection refused\n", "Wireless debugging is probably off"),
+            (f"failed to connect to '{HOME_WIFI}': No route to host\n", "different network"),
+            (f"failed to authenticate to {HOME_WIFI}\n", "Disable adb authorization timeout"),
+        ):
+            with self.subTest(text=text):
+                self.adb.connect_reply = reply
+                self.assertRaisesRegex(ValueError, text, phone.Phone().device)
+        self.adb.connect_reply = None
+        self.adb.connect_state = "unauthorized"
+        self.assertRaisesRegex(ValueError, "Disable adb authorization timeout", phone.Phone().device)
+        self.adb.mdns_code = 1
+        self.assertRaisesRegex(ValueError, "mDNS", phone.Phone().device)
+        self.adb.mdns_code = 0
+        self.adb.mdns = "List of discovered mdns services\n"
+        self.assertRaisesRegex(ValueError, "Wireless debugging is on", phone.Phone().device)
+        self.assertIn("could not find it on the network", phone.status())
+
+    def test_listed_but_offline_or_unauthorized_does_not_trigger_recovery(self):
+        for state, text in (("offline", "offline"), ("unauthorized", "Disable adb authorization timeout")):
+            with self.subTest(state=state):
+                self.adb.devices = {SERVICE: state}
+                self.assertRaisesRegex(ValueError, text, phone.Phone().device)
+        self.assertEqual(self.adb.commands("mdns"), [])
+
+    def test_unverifiable_service_name_never_connects(self):
+        self.settings = {"ADB_PATH": "/adb", "PHONE_SERIAL": "adb-NoSuffix._adb-tls-connect._tcp"}
+        self.adb.mdns = "adb-NoSuffix\t_adb-tls-connect._tcp\t192.168.1.40:5555\n"
+        self.assertRaisesRegex(ValueError, "cannot verify", phone.Phone().device)
+        self.assertEqual(self.adb.commands("connect"), [])
+
+    def test_configured_private_address_reconnects_through_mdns(self):
+        self.settings = {"ADB_PATH": "/adb", "PHONE_SERIAL": HOME_WIFI}
+        self.assertEqual(phone.Phone().device(), HOME_WIFI)
+        self.assertEqual(self.adb.commands("connect"), [["connect", HOME_WIFI]])
+

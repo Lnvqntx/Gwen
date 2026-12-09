@@ -21,7 +21,7 @@ class PhoneTests(unittest.TestCase):
     def replies(self, *items, state="device"):
         self.run.side_effect = [
             Mock(stdout=f"List of devices attached\nphone1\t{state}\n".encode()),
-            *(Mock(stdout=item) for item in items),
+            *(Mock(stdout=item, stderr=b"", returncode=0) for item in items),
         ]
 
     def test_status_wraps_phone_output_and_uses_serial(self):
