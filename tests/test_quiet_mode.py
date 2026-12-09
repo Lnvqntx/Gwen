@@ -324,8 +324,11 @@ class TaskCardTests(QuietCase):
         spec = launcher.call_args.args[0]
         self.assertTrue(spec.quiet)
         self.assertEqual((spec.max_steps, spec.apps), (10, ("com.discord", "com.google.android.youtube")))
+        # send/reply/comment keep the task quiet: the Send tap itself is checked against the owner's words.
+        result, launcher = self.start("Send hello to Ravi", ["Discord"], NO_CONFIRM)
+        self.assertTrue(launcher.call_args.args[0].quiet)
         for goal, apps in (("Play a song", ["Discord", "Spotify"]), ("Buy a pass", ["Discord"]),
-                           ("Send hello", ["Discord"])):
+                           ("Send and share hello", ["Discord"])):
             with self.subTest(goal=goal):
                 confirm = Mock(return_value="n")
                 result, launcher = self.start(goal, apps, confirm)

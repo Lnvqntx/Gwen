@@ -122,6 +122,44 @@ def foreground_quiet():
     return not gated_package(package), package
 
 
+def read_ui_quiet(package, policy=None):
+    """In quiet mode, reading the UI runs without a prompt for policy-auto apps and for
+    unlisted apps that match no sensitive or blocked list. Listed ask apps still ask."""
+    policy = policy or app_policy.load()
+    if not policy.quiet_mode:
+        return False
+    entry = policy.phone_entry(package)
+    if entry is not None:
+        return entry.auto and not entry.sensitive
+    return not gated_package(package)
+
+
+def prepare_read_ui():
+    # screen_source refuses sensitive apps exactly as before; redaction happens when the UI is read.
+    source = android.screen_source()
+    package = source[2].package
+    try:
+        quiet = read_ui_quiet(package)
+    except (OSError, ValueError):
+        quiet = False
+    return {"source": source, "quiet": quiet}, f"Foreground app: {package}."
+
+
+def foreground():
+    check_enabled()
+    phone_ = Phone()
+    return phone_.foreground(phone_.device())
+
+
+def wait_foreground(packages, attempts=6):
+    """Wait briefly for one of packages to reach the foreground after a launch."""
+    for _ in range(attempts):
+        if foreground() in packages:
+            return True
+        time.sleep(0.5)
+    return foreground() in packages
+
+
 def prepare_media(action):
     action = android.media_action(action)
     quiet, package = foreground_quiet()
@@ -293,6 +331,30 @@ def owner_recipient(snapshot, text):
     return None
 
 
+def check_unique_recipient(snapshot, label):
+    """Raise when the owner's named person matches more than one result on screen: ask, never guess."""
+    turn = owner_turn.current()
+    if turn is None:
+        return
+    tokens = name_tokens(turn, "", snapshot.package) & label_words(label)
+    if not tokens:
+        return
+    matches = {
+        " ".join((node["text"] or node["content-desc"]).split())
+        for node in snapshot.elements
+        if node["clickable"] and node["enabled"] and node["package"] == snapshot.package
+        and tokens & label_words(node["text"] or node["content-desc"])
+    }
+    if len({owner_turn.normalise(match) for match in matches}) > 1:
+        # Name the person in the owner's own spelling (the owner's words, not screen text).
+        words = [re.search(rf"(?<!\w){re.escape(token)}(?!\w)", turn.message, re.I) for token in sorted(tokens)]
+        name = " ".join(word.group() if word else token for word, token in zip(words, sorted(tokens)))
+        raise ValueError(
+            f"More than one result matches \"{name}\". Which one did you mean?\n"
+            + untrusted_data(json.dumps(sorted(matches)[:10], ensure_ascii=True))
+        )
+
+
 def select_element(snapshot, text=None, index=None, snapshot_id=None, previous=None):
     if index is not None:
         if (
@@ -369,6 +431,7 @@ def prepare(action, **arguments):
             raise ValueError("Provide the exact arguments for this tap.")
         element, args = select_element(snapshot, previous=previous, **arguments)
         label = element["text"] or element["content-desc"] or "unlabelled element"
+        check_unique_recipient(snapshot, label)
         values.extend((element["text"], element["content-desc"]))
         target = {key: element[key] for key in ("text", "content-desc", "bounds")}
     elif action == "type_text":

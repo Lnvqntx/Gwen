@@ -171,6 +171,7 @@ def read_snapshot(phone, serial, package, guard, *, publish=True):
     return snapshot
 
 
-def phone_read_ui():
-    phone, serial, guard = screen_source()
+def phone_read_ui(source=None, quiet=False):
+    # source comes from hands.prepare_read_ui; quiet only decided whether a prompt was shown.
+    phone, serial, guard = source or screen_source()
     return read_snapshot(phone, serial, guard.package, guard).display()

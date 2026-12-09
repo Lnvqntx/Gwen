@@ -16,6 +16,8 @@ class TasksTests(unittest.TestCase):
         self.spec = task_sessions.TaskSpec("Find Search", (PACKAGE,), 10)
         self.state = snapshot("Search")
         self.logger = logging.getLogger("tests.tasks")
+        # The approved app is already in front, so the task does not open it.
+        self.enterContext(patch("gwen.hands.foreground", return_value=PACKAGE))
 
     def runner(self, snapshots, *, budget=10, error=None):
         mock_registry = Mock()
@@ -39,7 +41,7 @@ class TasksTests(unittest.TestCase):
 
     def test_step_budget_loop_and_app_leave(self):
         output, registry, send = self.runner([self.state], budget=1)
-        self.assertIn("Step budget used", output)
+        self.assertIn("I went back, then ran out of steps (1/1).", output)
         registry.execute.assert_called_once()
         self.assertIn("Step 1/1", send.call_args_list[0].args[0])
         output, registry, _ = self.runner([self.state] * 3)
@@ -59,7 +61,7 @@ class TasksTests(unittest.TestCase):
             task.check()
         self.manager.active = None
         output, registry, _ = self.runner([self.state], error=BrainError("Gemini rate limit reached"))
-        self.assertIn("Paused", output)
+        self.assertIn("paused because Gemini's rate limit", output)
         registry.execute.assert_not_called()
         self.assertIsNone(self.manager.active)
 

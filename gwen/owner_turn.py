@@ -23,6 +23,8 @@ class OwnerTurn:
     typed: list = field(default_factory=list, repr=False)
     # (recipient, text) for each owner-worded send that ran.
     sent: list = field(default_factory=list, repr=False)
+    # Reports of quiet phone tasks that stopped early, shown once in the final reply.
+    reports: list = field(default_factory=list, repr=False)
 
     def __post_init__(self):
         self.message = self.message if isinstance(self.message, str) else ""

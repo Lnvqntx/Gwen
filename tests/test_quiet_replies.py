@@ -88,12 +88,12 @@ class QuietTaskTests(unittest.TestCase):
         def observe():
             return Mock(), next(states)
 
-        with patch("gwen.hands.observe", side_effect=observe):
+        with patch("gwen.hands.observe", side_effect=observe), patch("gwen.hands.foreground", return_value="com.discord"):
             manager.run(spec, brain, registry, logging.getLogger("tests.task"), Mock(), send)
         return [call.args[0] for call in send.call_args_list]
 
     def test_quiet_task_sends_only_the_summary(self):
-        self.assertEqual(self.run_task(True), ["Phone task ended after 2/2 steps. Step budget used."])
+        self.assertEqual(self.run_task(True), ["I went back and went back, then ran out of steps (2/2)."])
         loud = self.run_task(False)
         self.assertEqual(len(loud), 3)
         self.assertTrue(loud[0].startswith("Step 1/2"))
