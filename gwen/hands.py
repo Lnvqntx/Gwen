@@ -3,9 +3,9 @@ import re
 import shlex
 import time
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from . import app_policy, phone_eyes
+from . import app_policy, owner_turn, phone_eyes
 from . import phone as android
 from .phone import Phone
 from .phone_safety import check_enabled
@@ -23,6 +23,19 @@ ALWAYS_ASK = (
     "pay", "purchase", "buy", "order", "checkout", "transfer", "delete", "remove", "erase", "reset",
     "install", "uninstall", "grant", "allow", "sign out", "log out", "call", "dial", "submit", "confirm",
     "post", "publish", "tweet", "share",
+)
+# These may run without a prompt only when the owner worded both the text and the recipient.
+OWNER_WORDED = frozenset({"send", "reply", "comment"})
+# Words that never name a recipient.
+STOPWORDS = frozenset("""
+the and for you your him her his hers them they their this that these those with from into onto about
+text message messages msg tell say saying said ask please can could would will just now then also
+chat dm reply send sent comment write type typing post app open phone back there here what when where
+who whom how why yes not but all any one some get got let lets make sure okay hey hello thanks thank
+saying know see via latest last first new old next whatsapp
+""".split())
+CHAT_TITLE = re.compile(
+    r"(?:^|[:/_])(?:conversation_contact_name|contact_name|chat_title|toolbar_title|action_bar_title|title)$", re.I,
 )
 # serial -> default home launcher package, detected once per process.
 launchers = {}
@@ -214,8 +227,70 @@ class Plan:
     sensitive: bool
     typed_length: int = 0
     expires: float | None = None
-    # "quiet" runs without a prompt; "ask" keeps the single-step approval.
+    # "quiet" or "owner_worded" runs without a prompt; "ask" keeps the single-step approval.
     approval: str = "ask"
+    # Kept in memory for this call only; never logged or audited.
+    typed: str = field(default="", repr=False)
+    recipient: str | None = field(default=None, repr=False)
+    sent_text: str | None = field(default=None, repr=False)
+
+
+def label_words(text):
+    return set(re.findall(r"[^\W\d_]{3,}", owner_turn.normalise(text)))
+
+
+def name_tokens(turn, text, package):
+    """Words of 3+ letters in the owner's message that could name a recipient."""
+    excluded = set(STOPWORDS) | label_words(text)
+    for word in (*blocklist("sensitive_words"), *ALWAYS_ASK):
+        excluded |= label_words(word)
+    entry = app_policy.load().phone_entry(package)
+    excluded |= label_words(package.replace(".", " "))
+    if entry is not None:
+        for key in (entry.name, *entry.aliases):
+            excluded |= label_words(key)
+    return label_words(turn.message) - excluded
+
+
+def chat_titles(snapshot):
+    return [
+        node.get("text", "") for node in phone_eyes.visible_nodes(snapshot.root)
+        if node.get("package") == snapshot.package and node.get("text", "").strip()
+        and CHAT_TITLE.search(node.get("resource-id", ""))
+    ]
+
+
+def composed_text(snapshot):
+    """Text typed this turn in this app that still sits in an editable field on screen, or None."""
+    turn = owner_turn.current()
+    typed = [text for package, text in (turn.typed if turn else ()) if package == snapshot.package]
+    if not typed:
+        return None
+    wanted = owner_turn.normalise(typed[-1])
+    for node in phone_eyes.visible_nodes(snapshot.root):
+        attrs = node.attrib
+        if (
+            attrs.get("package") == snapshot.package
+            and (attrs.get("class", "").endswith("EditText") or attrs.get("editable") == "true")
+            and owner_turn.normalise(attrs.get("text", "")) == wanted
+        ):
+            return typed[-1]
+    return None
+
+
+def owner_recipient(snapshot, text):
+    """The recipient label when the owner's latest message worded both text and recipient, else None."""
+    turn = owner_turn.current()
+    if turn is None or not text or not turn.contains(text):
+        return None
+    tokens = name_tokens(turn, text, snapshot.package)
+    if not tokens:
+        return None
+    labels = [label for package, label in turn.tapped if package == snapshot.package]
+    for label in (*labels, *chat_titles(snapshot)):
+        if tokens & label_words(label):
+            return " ".join(label.split())[:60]
+    return None
 
 
 def select_element(snapshot, text=None, index=None, snapshot_id=None, previous=None):
@@ -324,17 +399,26 @@ def prepare(action, **arguments):
         args = ("keyevent", "KEYCODE_HOME" if action == "home" else "KEYCODE_BACK")
     words = sensitive_words(*values)
     needs_approval = bool(words)
-    approval = "ask"
-    if quiet_mode() and not words:
+    approval, typed, recipient, sent_text = "ask", "", None, None
+    if action == "type_text":
+        typed = arguments["text"]
+    if quiet_mode():
         if action in ("home", "back"):
-            approval = "quiet"
-        else:
-            launcher = home_launcher(phone, snapshot.serial)
-            if snapshot.package == launcher:
-                # On the home screen, taps and swipes only; typing always asks.
-                approval = "ask" if action == "type_text" else "quiet"
-            elif app_mode(snapshot.package) == "auto":
+            approval = "ask" if words else "quiet"
+        elif snapshot.package == home_launcher(phone, snapshot.serial):
+            # On the home screen, taps and swipes only; typing always asks.
+            approval = "ask" if words or action == "type_text" else "quiet"
+        elif app_mode(snapshot.package) == "auto":
+            if not words:
                 approval = "quiet"
+            elif words <= OWNER_WORDED and action != "swipe":
+                # send/reply/comment: only the owner's own words to the owner's named recipient.
+                sent_text = typed if action == "type_text" else composed_text(snapshot)
+                recipient = owner_recipient(snapshot, sent_text)
+                if recipient is not None:
+                    approval = "owner_worded"
+                else:
+                    sent_text = None
     preview = f"App: {snapshot.package}. Target: {json.dumps(label, ensure_ascii=True)}."
     if needs_approval:
         preview += " This sensitive action requires individual approval."
@@ -343,7 +427,8 @@ def prepare(action, **arguments):
         if focused:
             preview += " Focused button: " + json.dumps(focused, ensure_ascii=True) + "."
     return {"plan": Plan(phone, snapshot, action, args, label, needs_approval, typed_length,
-                         previous.when + SNAPSHOT_TTL if action == "tap_index" else None, approval)}, preview
+                         previous.when + SNAPSHOT_TTL if action == "tap_index" else None, approval,
+                         typed, recipient, sent_text)}, preview
 
 
 def perform(plan):
@@ -355,6 +440,14 @@ def perform(plan):
     guard()
     permits_actions(before.package)
     plan.phone.run(["shell", "input", *plan.args], serial=before.serial)
+    turn = owner_turn.current()
+    if turn is not None:
+        if plan.action in ("tap_text", "tap_index"):
+            turn.tapped.append((before.package, plan.label))
+            if plan.approval == "owner_worded":
+                turn.sent.append((plan.recipient, plan.sent_text))
+        elif plan.action == "type_text":
+            turn.typed.append((before.package, plan.typed))
     applied = step_applied.get()
     if applied is not None:
         applied.set()

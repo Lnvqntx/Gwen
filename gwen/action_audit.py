@@ -44,14 +44,19 @@ def record_action(name, arguments, prepared, outcome):
         # Labels can be private screen text. Correlate them within the process without logging them.
         label = hmac.new(label_key, plan.label.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
     text = arguments.get("text")
+    length = len(text) if name == "phone_type_text" and isinstance(text, str) else None
+    if plan and plan.sent_text and plan.action != "type_text":
+        # An owner-worded send: the length of the message, never the message.
+        length = len(plan.sent_text)
     append({
         "timestamp": datetime.now(UTC).isoformat(),
         "task_id": task_id.get(),
         "action": name,
         "target_label_ref": label,
         "app_package": plan.snapshot.package if plan else None,
+        "approval": plan.approval if plan else None,
         "outcome": outcome,
-        "typed_length": len(text) if name == "phone_type_text" and isinstance(text, str) else None,
+        "typed_length": length,
     })
 
 

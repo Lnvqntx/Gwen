@@ -67,11 +67,13 @@ class FakeAdb:
 
 
 class QuietCase(unittest.TestCase):
+    adb_class = FakeAdb
+
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch("pathlib.Path.home", return_value=self.home))
         self.enterContext(patch("gwen.phone.dotenv_values", return_value={"ADB_PATH": "/adb", "PHONE_SERIAL": "phone1"}))
-        self.adb = FakeAdb()
+        self.adb = self.adb_class()
         self.enterContext(patch("gwen.phone.subprocess.run", side_effect=self.adb))
         self.enterContext(patch("gwen.hands.time.sleep"))
         self.enterContext(patch.dict(hands.launchers, clear=True))

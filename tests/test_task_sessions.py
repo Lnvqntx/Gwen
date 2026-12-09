@@ -177,7 +177,7 @@ class TaskTypingTests(unittest.TestCase):
         result, phone = self.type_in_task(snapshot(field=self.FIELD.format("")), text="send it", confirm=confirm)
         self.assertEqual(result.content, "User declined this tool call.")
         confirm.assert_called_once()
-        phone.run.assert_not_called()
+        self.assertFalse(any(call.args[0][:2] == ["shell", "input"] for call in phone.run.call_args_list))
 
     def test_editable_field_fails_closed_without_the_current_snapshot(self):
         current = snapshot(field=self.FIELD.format(""))

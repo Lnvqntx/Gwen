@@ -90,6 +90,23 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             await bot.slash_reset(interaction(channel, user))
             self.assertEqual(len(bot.history), 0 if user is OWNER else 2)
 
+    async def test_dm_turn_holds_the_latest_owner_message(self):
+        from gwen import owner_turn
+
+        seen = []
+
+        class Brain:
+            def generate(self, history, tools, system, on_text):
+                seen.append(owner_turn.current().message)
+                return Message("assistant", (Text("Done."),))
+
+        bot = self.build_bot(lambda notice: Brain())
+        channel = Channel()
+        await bot.on_message(event(channel, "Tell Mukesh secret-test-token hi"))
+        await bot.on_message(event(channel, "second message"))
+        self.assertEqual(seen, ["Tell Mukesh [redacted] hi", "second message"])
+        self.assertIsNone(owner_turn.current())
+
     async def test_button_only_accepts_owner_and_first_press_resolves(self):
         bot = self.build_bot()
         channel = Channel()
