@@ -3,9 +3,12 @@ import hashlib
 import hmac
 import json
 import os
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 
+from . import owner_turn
+from .phone_eyes import DIGITS
 from .task_sessions import task_id
 
 MAX_LOG_BYTES = 256 * 1024
@@ -37,6 +40,24 @@ def append(record):
         os.close(lock_fd)
 
 
+def step_label(plan):
+    """The target label of one task step for the owner's audit log. Never typed text or long digits."""
+    if plan is None:
+        return None
+    if plan.action not in {"tap_text", "tap_index", "type_text"}:
+        return plan.action
+    label = " ".join(plan.label.split())
+    typed = [text for _, text in (owner_turn.current().typed if owner_turn.current() else ())]
+    if plan.typed:
+        typed.append(plan.typed)
+    folded = owner_turn.normalise(label)
+    # A field or button whose label shows something Gwen typed would leak it: keep only a marker.
+    if any(text.strip() and re.search(rf"(?<!\w){re.escape(owner_turn.normalise(text))}(?!\w)", folded)
+           for text in typed):
+        return "[typed text]"
+    return DIGITS.sub("[digits]", label)[:60]
+
+
 def record_action(name, arguments, prepared, outcome):
     plan = (prepared or {}).get("plan")
     label = None
@@ -48,7 +69,7 @@ def record_action(name, arguments, prepared, outcome):
     if plan and plan.sent_text and plan.action != "type_text":
         # An owner-worded send: the length of the message, never the message.
         length = len(plan.sent_text)
-    append({
+    record = {
         "timestamp": datetime.now(UTC).isoformat(),
         "task_id": task_id.get(),
         "action": name,
@@ -57,7 +78,11 @@ def record_action(name, arguments, prepared, outcome):
         "approval": plan.approval if plan else None,
         "outcome": outcome,
         "typed_length": length,
-    })
+    }
+    if record["task_id"] is not None:
+        # Each task step names its target so the owner can follow the task. Typed text is never logged.
+        record["target_label"] = step_label(plan)
+    append(record)
 
 
 def record_open(name, arguments, prepared, outcome):

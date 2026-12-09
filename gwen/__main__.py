@@ -7,7 +7,7 @@ from pathlib import Path
 
 import httpx
 
-from . import app_policy, owner_turn
+from . import app_policy, owner_turn, task_sessions
 from .brain.anthropic import AnthropicBrain
 from .brain.base import Brain, BrainError, Message, Text, ToolCall
 from .brain.gemini import GeminiBrain
@@ -17,7 +17,8 @@ from .storage import memory_prompt
 from .tool_data import untrusted_data
 from .tools import registry
 
-MAX_TOOL_ROUNDS = 8
+# A stopgap: multi-step phone requests belong in start_task, which has its own step budget.
+MAX_TOOL_ROUNDS = 12
 SYSTEM_PROMPT = Path(__file__).with_name("persona.md").read_text(encoding="utf-8").strip()
 
 
@@ -62,6 +63,7 @@ def run_turn(brain: Brain, history: list[Message], logger, *, on_text=None, conf
             on_text("\n")
 
     ask = confirm if confirm is not None else (lambda prompt: input(prompt))
+    done, last_error = [], None
     for round_number in range(MAX_TOOL_ROUNDS + 1):
         tools = registry.definitions() if round_number < MAX_TOOL_ROUNDS else []
         streamed = []
@@ -69,15 +71,20 @@ def run_turn(brain: Brain, history: list[Message], logger, *, on_text=None, conf
 
         calls = [part for part in message.parts if isinstance(part, ToolCall)]
         if calls and not tools:
-            raise BrainError("The tool limit for this reply was reached. Try a shorter request.")
+            # Say what actually happened, from the tool results, instead of a bare limit message.
+            ending = "ran out of steps for this reply"
+            if last_error is not None:
+                ending += f"; {task_sessions.failure(last_error)}"
+            raise BrainError(task_sessions.progress_report(done, ending))
         history.append(message)
         if not calls:
             turn = owner_turn.current()
-            if turn is not None and turn.sent:
-                # After an owner-worded send, one line names the recipient and the exact text.
-                emit("\n".join(f"Sent to {recipient}: {text}" for recipient, text in turn.sent))
-            else:
-                emit("".join(streamed))
+            lines = []
+            if turn is not None:
+                # After an owner-worded send, one line names the recipient and the exact text. A quiet
+                # task that stopped early reports what it did and why, from its real reasons.
+                lines = [f"Sent to {recipient}: {text}" for recipient, text in turn.sent] + turn.reports
+            emit("\n".join(lines) if lines else "".join(streamed))
             return
 
         # Narration before tool calls stays quiet unless one of them asks for approval: auto
@@ -90,6 +97,15 @@ def run_turn(brain: Brain, history: list[Message], logger, *, on_text=None, conf
             return ask(prompt)
 
         results = tuple(registry.execute(call, logger, confirm=confirm_with_narration) for call in calls)
+        for result in results:
+            call = result.call
+            if result.is_error:
+                last_error = result.content
+                continue
+            last_error = None
+            caption = task_sessions.step_caption(call.name, call.arguments, result.content)
+            if caption:
+                done.append(caption)
         history.append(Message("user", results))
 
 

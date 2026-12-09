@@ -31,7 +31,7 @@ class PhoneSafetyTests(unittest.TestCase):
         phone_safety.resume()
         self.assertFalse(phone_safety.is_panicked())
 
-    def test_audit_never_contains_typed_text_screen_label_or_raw_call_id(self):
+    def test_audit_never_contains_typed_text_or_raw_call_id(self):
         typed = "private typing"
         label = "private screen label"
         # With quiet mode off, the ordinary typing still asks (today's behaviour).
@@ -55,9 +55,10 @@ class PhoneSafetyTests(unittest.TestCase):
             task_sessions.task_id.reset(task)
         self.assertNotIn(typed, "\n".join(logs.output))
         data = action_audit.audit_path().read_text()
-        for private in (typed, label):
-            self.assertNotIn(private, data)
+        # A task step logs its target label (here the text field), never the typed text.
+        self.assertNotIn(typed, data)
         entry = json.loads(data)
+        self.assertEqual(entry["target_label"], label)
         self.assertEqual(entry["typed_length"], len(typed))
         self.assertEqual(entry["app_package"], PACKAGE)
         self.assertEqual(entry["task_id"], "task-123")

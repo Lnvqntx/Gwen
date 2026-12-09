@@ -218,8 +218,6 @@ for function, description, schema, tier, note in (
      object_schema(), Tier.AUTO, ""),
     (phone_eyes.phone_describe_screen, "Describe Android's current screen. Set keep=true only when explicitly asked.",
      object_schema(keep="boolean"), Tier.CONFIRM, vision.VISION_PERMISSION),
-    (phone_eyes.phone_read_ui, "Read a redacted list of visible Android interface elements.",
-     object_schema(), Tier.CONFIRM, "This reads screen text and may include private information."),
     (phone.phone_status, "Check Android connection, model, version, and battery.",
      object_schema(), Tier.AUTO, ""),
     (phone.list_phone_apps, "List installed third-party Android packages.",
@@ -237,6 +235,16 @@ for function, description, schema, tier, note in (
         name=function.__name__, description=description, input_schema=schema,
         tier=tier, confirmation_note=note,
     )(function)
+
+
+# In quiet mode this runs without a prompt in auto apps and in unlisted apps that are not sensitive or
+# blocked. Redaction is unchanged, and sensitive apps are refused as before.
+registry.register(
+    name="phone_read_ui", description="Read a redacted list of visible Android interface elements.",
+    input_schema=object_schema(), tier=Tier.CONFIRM,
+    confirmation_note="This reads screen text and may include private information.",
+    prepare=hands.prepare_read_ui, skip_confirmation=hands.quiet_call,
+)(phone_eyes.phone_read_ui)
 
 
 # In quiet mode these run without a prompt unless a sensitive or blocked app is in front.
@@ -292,7 +300,10 @@ for action, description, schema in (
 
 
 registry.register(
-    name="start_task", description="Request an owner-approved phone task with a fixed goal, apps, and step budget.",
+    name="start_task", description=(
+        "Run a supervised phone task with a fixed goal, apps, and step budget. Use it for any phone request "
+        "that needs more than two phone actions, such as texting someone. It opens the first app itself."
+    ),
     input_schema={
         "type": "object",
         "properties": {
